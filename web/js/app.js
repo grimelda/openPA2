@@ -122,28 +122,84 @@ function shell() {
 
   // Signal-flow strip: the PA2's processing chain left to right, each block lit when engaged.
   const flow = h('nav', { class: 'flow', 'aria-label': 'Signal flow' });
-  const inputs = h('div', { class: 'fl-in' }, h('span', {}, 'Inputs'));
-  flow.append(inputs);
+  const wires = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  wires.setAttribute('class', 'wires'); wires.setAttribute('aria-hidden', 'true');
+  const inputs = h('div', { class: 'fl-in chain-node' }, h('span', {}, 'Inputs'));
+  flow.append(wires, inputs);
   for (const b of FLOW) {
     const st = b.id === 'geq' && cfg.geq === 'dual' ? MODULES.geq.left.enable.path : b.state;
-    const blk = h('a', { class: 'block', href: `#/${b.id}`, 'data-id': b.id }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', { class: 'bl-name' }, b.label));
+    const blk = h('a', { class: 'block chain-node', href: `#/${b.id}`, 'data-id': b.id }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', { class: 'bl-name' }, b.label));
     if (st) s.sub(st, (v) => { const on = /^on$/i.test(v); blk.classList.toggle('on', on); blk.setAttribute('aria-label', `${b.label}, ${on ? 'on' : 'off'}`); });
     else blk.classList.add('on', 'static');
-    flow.append(h('span', { class: 'wire', 'aria-hidden': 'true' }), blk);
+    flow.append(blk);
   }
-  const outs = h('div', { class: 'fl-outs' });
+  // Outputs: one colour-coded block per band. The block opens the band's page; PEQ / Lim / Dly inside
+  // it open that section directly and light up when engaged.
+  const outs = h('div', { class: 'fl-outs chain-node' });
   for (const band of cfg.outputs) {
     const o = MODULES.outputs[band];
-    const mk = (sec, label, p) => {
-      const a = h('a', { class: 'block mini', href: `#/out/${band}/${sec}`, 'data-id': `out-${band}-${sec}` }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', { class: 'bl-name' }, label));
+    const label = cfg.monoSub && band === 'Low' ? 'Sub' : band;
+    const mk = (sec, text, p) => {
+      const a = h('a', { class: 'bb-sub', href: `#/out/${band}/${sec}`, 'data-sec': sec, title: `${label} ${text}` }, h('span', { class: 'led', 'aria-hidden': 'true' }), text);
       s.sub(p.path, (v) => a.classList.toggle('on', /^on$/i.test(v)));
       return a;
     };
-    outs.append(h('div', { class: `fl-band band-${band.toLowerCase()}` },
-      h('span', { class: 'band-name' }, cfg.monoSub && band === 'Low' ? 'Sub' : band),
-      mk('peq', 'PEQ', o.peq.enable), mk('lim', 'Lim', o.lim.enable), mk('delay', 'Dly', o.delay.enable)));
+    const blk = h('div', { class: `band-block band-${band.toLowerCase()}`, 'data-band': band, onclick: (e) => { if (!e.target.closest('a')) location.hash = `#/out/${band}/peq`; } },
+      h('a', { class: 'bb-name', href: `#/out/${band}/peq` }, label),
+      mk('peq', 'PEQ', o.peq.enable), mk('lim', 'Lim', o.lim.enable), mk('delay', 'Dly', o.delay.enable));
+    outs.append(blk);
   }
-  flow.append(h('span', { class: 'wire split', 'aria-hidden': 'true' }), outs);
+  flow.append(outs);
+
+  // The chain's wiring is drawn behind the blocks, so it can follow the chain round a line break:
+  // out of the last block on a row, down between the rows, back to the start and into the next block.
+  const drawWires = () => {
+    const fr = flow.getBoundingClientRect();
+    wires.setAttribute('width', fr.width); wires.setAttribute('height', fr.height);
+    const nodes = [...flow.querySelectorAll(':scope > .chain-node')].map((n) => { const r = n.getBoundingClientRect(); return { l: r.left - fr.left, r: r.right - fr.left, t: r.top - fr.top, b: r.bottom - fr.top, el: n }; });
+    let d = '';
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const a = nodes[i]; const z = nodes[i + 1];
+      const isOuts = z.el === outs;
+      const zy = isOuts ? null : (z.t + z.b) / 2;
+      const ay = (a.t + a.b) / 2;
+      if (z.t < a.b - 4) {
+        // Same row.
+        if (isOuts) {
+          const bx = z.l - 8;
+          d += `M${a.r},${ay}H${bx}`;
+          const bands = [...outs.children].map((c) => { const r = c.getBoundingClientRect(); return { y: (r.top + r.bottom) / 2 - fr.top, l: r.left - fr.left }; });
+          const ys = bands.map((x) => x.y);
+          d += `M${bx},${Math.min(ay, ...ys)}V${Math.max(ay, ...ys)}`;
+          for (const x of bands) d += `M${bx},${x.y}H${x.l}`;
+        } else d += `M${a.r},${ay}H${z.l}`;
+      } else {
+        // Line break: out to the right, down to the gap between rows, back left, down into the next.
+        const gapY = (a.b + z.t) / 2;
+        const ex = Math.min(a.r + 8, fr.width - 1);
+        if (isOuts) {
+          const bands = [...outs.children].map((c) => { const r = c.getBoundingClientRect(); return { x: (r.left + r.right) / 2 - fr.left, t: r.top - fr.top, l: r.left - fr.left, y: (r.top + r.bottom) / 2 - fr.top }; });
+          const sameRow = bands.every((x) => Math.abs(x.y - bands[0].y) < 4);
+          if (sameRow) {
+            // Bands side by side under the chain: a bus along the gap with a drop into each.
+            const xs = bands.map((x) => x.x);
+            d += `M${a.r},${ay}H${ex}V${gapY}H${Math.min(...xs)}`;
+            for (const x of bands) d += `M${x.x},${gapY}V${x.t}`;
+          } else {
+            const bx = Math.max(2, bands[0].l - 8);
+            d += `M${a.r},${ay}H${ex}V${gapY}H${bx}V${Math.max(...bands.map((x) => x.y))}`;
+            for (const x of bands) d += `M${bx},${x.y}H${x.l}`;
+          }
+        } else {
+          const sx = Math.max(2, z.l - 8);
+          d += `M${a.r},${ay}H${ex}V${gapY}H${sx}V${zy}H${z.l}`;
+        }
+      }
+    }
+    wires.innerHTML = `<path d="${d}" />`;
+  };
+  const wro = new ResizeObserver(() => requestAnimationFrame(drawWires));
+  wro.observe(flow); s.add(() => wro.disconnect());
 
   const detail = h('main', { class: 'detail', id: 'detail', tabindex: '-1' });
   const rail = V.metersRail(s, cfg);
@@ -191,11 +247,11 @@ function route() {
   }
   if (!['log', 'presets'].includes(id)) store.set('lastView', location.hash.replace(/^#\/?/, '') || id);
   detail.replaceChildren(view);
-  const key = id === 'out' ? `out-${parts[1]}-${parts[2] || 'peq'}` : id;
-  document.querySelectorAll('.flow .block').forEach((b) => {
-    const cur = b.dataset.id === key;
+  document.querySelectorAll('.flow .block').forEach((b) => b.classList.toggle('current', b.dataset.id === id));
+  document.querySelectorAll('.flow .band-block').forEach((b) => {
+    const cur = id === 'out' && b.dataset.band === parts[1];
     b.classList.toggle('current', cur);
-    if (cur) b.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+    b.querySelectorAll('.bb-sub').forEach((x) => x.classList.toggle('current', cur && x.dataset.sec === (parts[2] || 'peq')));
   });
   document.querySelectorAll('.tools a').forEach((a) => a.classList.toggle('current', a.getAttribute('href') === `#/${id}`));
 }

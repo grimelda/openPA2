@@ -503,9 +503,8 @@ export function metersRail(scope, cfg) {
   const panic = h('button', { class: 'btn danger small', type: 'button', title: 'Mute every output now',
     onclick: () => { for (const p of all) scope.client.set(p, 'On'); toast('All outputs muted.'); } }, 'Mute all');
   return h('div', { class: 'rail', role: 'group', 'aria-label': 'Levels and output mutes' },
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins)),
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)),
-    panic);
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins), panic),
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)));
 }
 
 // ---------- Presets ----------

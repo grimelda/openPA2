@@ -132,10 +132,11 @@ select { width: auto; }
 .banner { background: #3a2b10; color: var(--accent); padding: 8px 14px; font-weight: 500; border-bottom: 1px solid var(--accent-dim); }
 
 /* Signal flow — the one bold element: the processing chain as a lit patch strip */
-.flow { display: flex; flex-wrap: wrap; align-items: center; row-gap: 8px; gap: 8px 0; flex: 1 1 520px; min-width: 0; }
+.flow { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 16px; flex: 1 1 520px; min-width: 0; padding-right: 10px; }
+.flow > .wires { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.flow > .wires path { fill: none; stroke: var(--muted); stroke-opacity: .55; stroke-width: 2; stroke-linejoin: round; }
+.flow > :not(.wires) { position: relative; z-index: 1; }
 .fl-in { font: 600 15px var(--cond); color: var(--muted); padding: 0 6px; flex: none; }
-.wire { flex: 0 0 12px; height: 2px; background: var(--line); }
-.wire.split { max-width: 24px; }
 .block {
   flex: none; display: flex; align-items: center; gap: 6px; text-decoration: none; color: var(--muted);
   font: 600 15px var(--cond); padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--bg);
@@ -146,8 +147,22 @@ select { width: auto; }
 .block.current { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
 .block:hover { border-color: var(--muted); }
 .block.mini { padding: 3px 7px; font-size: 13px; gap: 5px; }
-.fl-outs { display: flex; flex-direction: column; gap: 3px; flex: none; border-left: 2px solid var(--line); padding-left: 10px; }
-.fl-band { display: flex; align-items: center; gap: 6px; }
+.fl-outs { display: flex; flex-direction: column; gap: 5px; flex: none; }
+/* One colour-coded block per output band; PEQ / Lim / Dly inside open those sections */
+.band-block {
+  display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 0; cursor: pointer;
+  border: 1px solid var(--line); border-left: 4px solid var(--bb); border-radius: var(--r-s);
+  background: color-mix(in srgb, var(--bb) 10%, var(--bg));
+}
+.band-block.band-high { --bb: var(--band-high); } .band-block.band-mid { --bb: var(--band-mid); } .band-block.band-low { --bb: var(--band-low); }
+.band-block:hover { border-color: var(--bb); }
+.band-block.current { border-color: var(--bb); box-shadow: inset 0 -3px 0 var(--bb); }
+.bb-name { font: 700 14px var(--cond); color: var(--bb); text-decoration: none; padding: 2px 6px 2px 8px; min-width: 38px; }
+.bb-sub { display: flex; align-items: center; gap: 4px; font: 600 12px var(--cond); color: var(--muted); text-decoration: none; padding: 2px 6px; border-radius: 3px; }
+.bb-sub.on { color: var(--text); }
+.bb-sub.on .led { background: var(--accent); box-shadow: 0 0 6px 1px var(--accent-dim); }
+.bb-sub:hover { background: var(--raise); }
+.bb-sub.current { background: color-mix(in srgb, var(--bb) 30%, transparent); color: var(--text); }
 .band-name { font: 700 14px var(--cond); width: 34px; }
 .band-high .band-name { color: var(--band-high); }
 .band-mid .band-name { color: var(--band-mid); }
@@ -359,12 +374,14 @@ select { width: auto; }
   .graph { height: 230px; }
   /* Phones: the chain wraps onto a few short lines instead of scrolling sideways */
   .flow { flex-basis: 100%; }
-  .flow .wire { flex-basis: 6px; }
+  .flow { gap: 14px 12px; }
   .block { padding: 6px 8px; font-size: 14px; }
-  .fl-outs { flex-direction: row; flex-wrap: wrap; gap: 4px 10px; padding-left: 0; border-left: 0; flex: 1 1 100%; min-width: 0; }
-  .flow .wire.split { display: none; }
+  /* Bands side by side, name on top, so all three always fit one row */
+  .fl-outs { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; flex: 1 1 100%; min-width: 0; }
+  .band-block { flex-wrap: wrap; justify-content: space-between; padding: 2px 3px 3px 0; gap: 0; }
+  .bb-name { flex: 1 1 100%; padding: 2px 6px; }
+  .bb-sub { padding: 2px 4px; gap: 3px; font-size: 11.5px; }
   .rail { flex-wrap: wrap; }
-  .fl-band { gap: 3px; }
   .band-name { width: auto; margin-right: 2px; }
   .mt-track { height: 34px; }
   .toggle.mute { min-height: 26px; padding: 0 7px; font-size: 12px; }
@@ -392,3 +409,4 @@ select { width: auto; }
 .override-chips .chip:hover { background: var(--grid); }
 .geq .fader.overridden .fd-knob { outline: 2px solid var(--text); outline-offset: 1px; }
 .geq .fader.overridden .fd-val { color: var(--text); text-decoration: underline; }
+.bb-sub .led { width: 7px; height: 7px; }
