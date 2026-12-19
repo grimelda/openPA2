@@ -21,9 +21,10 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 | | |
 |---|---|
 | Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves; **draw a curve across the spectrum** in one stroke, faders for fine tuning |
-| AutoEQ and output PEQs | 8 bands each, drawn as a response curve you drag directly |
+| AutoEQ and output PEQs | 8 bands each in their own colour, drawn as a response curve you drag directly |
+| RTA overlay | when the measurement mic is connected, the analyser shows behind the GEQ, AutoEQ, PEQ, AFS and crossover graphs |
 | Crossover | 2- or 3-way, mono sub, shown low → high. each low-pass can follow the next band's high-pass (on by default), so moving either one moves both, or be set separately; gain, polarity, response plot, master attenuator (+6 dB to −∞) and speaker protection |
-| AFS | mode, content, fixed filters, live lift, clear |
+| AFS | the 12 suppression filters as a graph and a table (frequency, depth, Q, fixed/live), mode, content, lift time, fixed filters, live lift, clear |
 | Dynamics, delays, sub synth | all parameters |
 | Presets | recall, store, names |
 | Log | every command sent and received, plus a raw command line for testing |

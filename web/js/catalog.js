@@ -71,6 +71,14 @@ export const MODULES = {
     fixed: num(sv('Afs', 'MaxFixedFilters'), 'Fixed filters', 'int', 0, 12, { step: 1 }),
     liftEnable: onoff(sv('Afs', 'LiveLiftEnable'), 'Live lift'),
     liftTime: num(sv('Afs', 'LiftTime'), 'Lift time', 's', 5, 3600, { log: true, step: 1 }),
+    // 12 notch filters set by AFS; read-only here. The highest-numbered MaxFixedFilters of them are
+    // the fixed ones (the original app marks Band_12 downwards as FIXED), the rest are live.
+    filters: Array.from({ length: 12 }, (_, i) => ({
+      n: i + 1,
+      freq: num(sv('Afs', `Band_${i + 1}_Frequency`), 'Frequency', 'hz', 20, 20000, { log: true }),
+      gain: num(sv('Afs', `Band_${i + 1}_Gain`), 'Depth', 'db', -80, 0),
+      q: num(sv('Afs', `Band_${i + 1}_Q`), 'Q', 'q', 0.1, 128, { log: true }),
+    })),
     clearLive: action(sv('Afs', 'ClearLive'), 'Clear live filters'),
     clearAll: action(sv('Afs', 'ClearAll'), 'Clear all filters'),
   },

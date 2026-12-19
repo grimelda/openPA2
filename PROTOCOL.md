@@ -85,7 +85,7 @@ Paths are always sent in double quotes; several contain spaces (`Back Line Delay
 |---|---|---|
 | `StereoGEQ` (or `LeftGEQ` + `RightGEQ` in dual-mono setups) | `GraphicEQ` On/Off, `QuickCurve` Flat/MyBand/Speech/PerformanceVenue/DJ/Manual, 31 bands named `20 Hz` … `20.0 kHz` | bands ±12 dB **[ref]** |
 | `RoomEQ` (AutoEQ) | `ParametricEQ` On/Off, `Flatten` Flat/Manual/AutoEQ, `Band_1..8_{Type,Frequency,Q,Slope,Gain}` | Type Bell / Low Shelf / High Shelf, Q 0.1–16, slope 3–15, gain ±20 dB |
-| `Afs` | `AFS`, `FilterMode` Live/Fixed, `ContentMode` Speech/Music/Speech Music, `MaxFixedFilters` 0–12, `LiftTime` 5–3600 s, `LiveLiftEnable`, `ClearLive`, `ClearAll` | clear = `set … 1` |
+| `Afs` | `AFS`, `FilterMode` Live/Fixed, `ContentMode` Speech/Music/Speech Music, `MaxFixedFilters` 0–12, `LiftTime` 5–3600 s, `LiveLiftEnable`, `ClearLive`, `ClearAll`, and the 12 notch filters `Band_1..12_{Frequency,Gain,Q}` **[bin]** | clear = `set … 1` **[inf]**. The highest-numbered `MaxFixedFilters` filters are the fixed ones (Band_12 downwards) **[bin]**. `Sensitivity` and `VirtualHighPass` exist in the app's source but are commented out of its UI **[bin]** |
 | `SubharmonicSynth` | `SubharmonicSynth`, `Subharmonics`, `Synthesis Level 24-36Hz`, `Synthesis Level 36-56Hz` | 0–100 % |
 | `Compressor` | `Compressor`, `Threshold` −60–0 dB, `Gain` ±20 dB, `Ratio` 1–40 or `Inf` (`4.0:1`), `OverEasy` Off/1–10 | |
 | `Back Line Delay` | `Delay`, `Amount` 0–100 ms | written in **seconds** (`0.0120`) **[ref]** |
@@ -96,7 +96,7 @@ Paths are always sent in double quotes; several contain spaces (`Back Line Delay
 | `OutputGains` | `{High,Mid,Low}{Left,Right}OutputMute` On/Off | **[bin][ref]** |
 | `InputMeters` | `Channel_1_Level`, `Channel_2_Level` | dB, −120…0 **[bin]** (meter scale in the app's QML) |
 | `OutputMeters` | `Channel_1..6_Level` | dB, −120…0 |
-| `RTA` | `Rate` Slow/Fast, `Gain` 0–40 dB offset, `AllMeters` | `AllMeters` = 31 space-separated band levels **[bin]** |
+| `RTA` | `Rate` Slow/Fast, `Gain` 0–40 dB offset, `AllMeters` | `AllMeters` = 31 space-separated band levels **[bin]**, drawn by the app on a +10 … −50 dB scale **[bin]**; units of the raw values **[inf]** |
 | `SignalGenerator` | `Signal Generator` Off/Pink/White, `Signal Amplitude` −60–0 dB | |
 | Limiter/AGC meters | `GainReductionMeter` | **[bin]** |
 

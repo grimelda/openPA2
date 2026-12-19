@@ -1,8 +1,8 @@
 // Editor views, one per processing block.
 import { MODULES, BANDS, GEQ_BANDS } from '../catalog.js';
-import { parseNumber, formatForDevice } from '../codec.js';
+import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast } from './widgets.js';
-import { peqGraph, crossoverGraph, rtaGraph, geqDraw } from './graphs.js';
+import { peqGraph, crossoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
@@ -35,7 +35,7 @@ export function geqView(scope, cfg) {
 function peqEditor(scope, bands, enabledPath) {
   let sel = 0;
   const detail = h('div', { class: 'peq-band' });
-  const tabs = bands.map((b, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(i === 0), onclick: () => pick(i) }, String(i + 1)));
+  const tabs = bands.map((b, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(i === 0), style: { '--band': bandColor(i) }, onclick: () => pick(i) }, String(i + 1)));
   const graph = peqGraph(scope, bands, { onSelect: (i) => pick(i, true), enabledPath });
   let bandScope = null;
   function pick(i, fromGraph) {
@@ -51,6 +51,7 @@ function peqEditor(scope, bands, enabledPath) {
     const showQ = (type) => { slopeOrQ.replaceChildren(type === 'Bell' ? fader(bandScope, b.q) : fader(bandScope, b.slope)); };
     bandScope.sub(b.type.path, (v) => showQ(v));
     if (!slopeOrQ.firstChild) showQ('Bell');
+    detail.style.setProperty('--band', bandColor(i));
     detail.replaceChildren(typeSel, fader(bandScope, b.freq), fader(bandScope, b.gain), slopeOrQ);
   }
   scope.add(() => bandScope?.dispose());
@@ -88,14 +89,45 @@ export function outputView(scope, band, section) {
 }
 
 // ---------- AFS ----------
+// Matches the original AFS screen: the 12 notch filters as a graph and a table (frequency, depth, Q,
+// fixed or live), mode and content type, lift time, number of fixed filters, Clear Live / Clear All /
+// Live Lift. The ring-out that places fixed filters runs from the PA2's AFS wizard.
 export function afsView(scope) {
   const m = MODULES.afs;
+  let fixed = 0;
+  // The original app marks the highest-numbered filters as fixed: with 4 fixed filters, 9–12 are fixed.
+  const isFixed = (i) => i >= 12 - fixed;
+  const graph = afsGraph(scope, m.filters, { isFixed });
+  const rows = m.filters.map((f, i) => {
+    const cells = { freq: h('td', {}, '—'), gain: h('td', {}, '—'), q: h('td', {}, '—'), mode: h('td', { class: 'afs-mode' }, '') };
+    const vals = {};
+    const render = () => {
+      const used = Number.isFinite(vals.gain) && vals.gain < -0.05;
+      cells.freq.textContent = used && Number.isFinite(vals.freq) ? formatDisplay(vals.freq, 'hz') : '—';
+      cells.gain.textContent = used ? formatDisplay(vals.gain, 'db') : '—';
+      cells.q.textContent = used && Number.isFinite(vals.q) ? vals.q.toFixed(1) : '—';
+      cells.mode.textContent = isFixed(i) ? 'Fixed' : 'Live';
+      row.classList.toggle('unused', !used);
+    };
+    const row = h('tr', { style: { '--band': bandColor(i) } }, h('th', { scope: 'row' }, h('span', { class: 'dot' }), String(i + 1)), cells.freq, cells.gain, cells.q, cells.mode);
+    row.render = render;
+    scope.sub(f.freq.path, (v) => { vals.freq = parseNumber(v, 'hz'); render(); });
+    scope.sub(f.gain.path, (v) => { vals.gain = parseNumber(v, 'db'); render(); });
+    scope.sub(f.q.path, (v) => { vals.q = parseFloat(v); render(); });
+    return row;
+  });
+  scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); rows.forEach((r) => r.render()); graph.redraw(); });
+  const table = h('table', { class: 'afs-table' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Filter'), h('th', { scope: 'col' }, 'Frequency'), h('th', { scope: 'col' }, 'Depth'), h('th', { scope: 'col' }, 'Q'), h('th', { scope: 'col' }, 'Mode'))),
+    h('tbody', {}, rows));
   return panel('Advanced Feedback Suppression', [toggle(scope, m.enable)],
+    graph,
+    h('div', { class: 'afs-table-wrap' }, table),
     h('div', { class: 'controls' },
       choice(scope, m.mode), choice(scope, m.content),
-      fader(scope, m.fixed), toggle(scope, m.liftEnable), fader(scope, m.liftTime)),
-    h('div', { class: 'row' }, actionButton(scope, m.clearLive), actionButton(scope, m.clearAll, { confirmText: 'Clear all AFS filters, including fixed ones?' })),
-    h('p', { class: 'hint' }, 'Fixed filters are set during ring-out; live filters follow the show and are lifted after the lift time.'));
+      fader(scope, m.fixed), fader(scope, m.liftTime, { label: 'Lift after' })),
+    h('div', { class: 'row' }, actionButton(scope, m.clearLive), actionButton(scope, m.clearAll, { confirmText: 'Clear all AFS filters, including fixed ones?' }), toggle(scope, m.liftEnable)),
+    h('p', { class: 'hint' }, 'Fixed filters are placed by the ring-out in the PA2’s AFS wizard and stay put; live filters follow feedback during the show and are lifted after the lift time when Live Lift is on. Dashed curves are live filters.'));
 }
 
 export function subView(scope) {
@@ -141,7 +173,7 @@ export function xoverView(scope, cfg) {
   const isLinked = (i) => links[pairKey(i)] !== false;
   const linkBoxes = {}; // pairKey → checkboxes showing that link (one in each band)
 
-  const graph = crossoverGraph();
+  const graph = crossoverGraph(scope);
   const state = bands.map((b) => ({ name: b.name }));
   const redraw = () => requestAnimationFrame(() => graph.update(state));
 

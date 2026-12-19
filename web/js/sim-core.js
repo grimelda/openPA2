@@ -38,6 +38,14 @@ export class SimDevice {
     }
     if (p.kind === 'num') {
       const m = p.path.match(/Band_(\d)_(Frequency|HPFrequency|LPFrequency)/);
+      const afs = p.path.match(/\\Afs\\SV\\Band_(\d+)_(Frequency|Gain|Q)$/);
+      if (afs) {
+        // A few notches as if a ring-out had found them; the rest unused.
+        const set = { 12: [2500, -9, 60], 11: [630, -6, 40], 10: [1250, -12, 80], 9: [3150, -3, 50], 3: [4000, -6, 70] }[afs[1]];
+        if (afs[2] === 'Frequency') return formatAsDevice(set ? set[0] : 1000, 'hz');
+        if (afs[2] === 'Gain') return formatAsDevice(set ? set[1] : 0, 'db');
+        return set ? String(set[2]) : '1.0';
+      }
       if (m && m[2] === 'Frequency') return formatAsDevice([60, 120, 250, 500, 1000, 2500, 6000, 12000][m[1] - 1], 'hz');
       if (/Band_1_HPFrequency/.test(p.path)) return formatAsDevice(1800, 'hz');
       if (/Band_2_HPFrequency/.test(p.path)) return formatAsDevice(120, 'hz');
@@ -180,12 +188,16 @@ export class SimDevice {
     return out;
   }
 
+  // RTA bands in dB on the original app's +10 … −50 scale. With no measurement mic (generator off)
+  // every band sits at the floor, which the app reports as "RTA not connected".
   rta() {
     const gen = this.values.get(MODULES.gen.mode.path);
+    const off = parseNumber(this.values.get(MODULES.rta.offset.path), 'db') || 0;
     return GEQ_HZ.map((hz, i) => {
-      let v = gen === 'White' ? -40 + 3 * Math.log2(hz / 1000) : gen === 'Pink' ? -40 : -55 - 4 * Math.log2(hz / 120) ** 2 * 0.3;
-      v += 3 * Math.sin(this.t * 3 + i);
-      return Math.max(-90, Math.min(0, v)).toFixed(1);
+      if (gen !== 'Pink' && gen !== 'White') return '-50.0';
+      let v = gen === 'White' ? -14 + 3 * Math.log2(hz / 1000) : -14 - 1.5 * Math.abs(Math.log2(hz / 400));
+      v += off + 2.5 * Math.sin(this.t * 3 + i * 1.7) + 1.5 * Math.sin(this.t * 7.1 + i);
+      return Math.max(-50, Math.min(10, v)).toFixed(1);
     }).join(' ');
   }
 }

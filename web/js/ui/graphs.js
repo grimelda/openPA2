@@ -1,6 +1,50 @@
 // Canvas graphs: parametric EQ response with draggable bands, crossover, GEQ curve and RTA.
 import { parseNumber, formatDisplay, formatForDevice } from '../codec.js';
 import { h } from './widgets.js';
+import { MODULES, GEQ_HZ } from '../catalog.js';
+
+/** One colour per EQ band / AFS filter, equal in lightness so none dominates on the dark panel. */
+export const BAND_COLORS = ['#ff8a5b', '#ffd166', '#a8e063', '#4fd1a5', '#4fc3f7', '#8fa2ff', '#c792ff', '#f28bd2',
+  '#ff6f91', '#d9a066', '#7fe0e0', '#b8c46b'];
+export const bandColor = (i) => BAND_COLORS[i % BAND_COLORS.length];
+const withAlpha = (hex, a) => `${hex}${Math.round(a * 255).toString(16).padStart(2, '0')}`;
+
+// ---------- RTA overlay ----------
+// Every frequency graph can show the PA2's real-time analyser behind its curve. The RTA reports 31
+// third-octave bands in dB on the original app's +10 … −50 dB scale. No updates for 2.5 s, or every band
+// at the floor, means no measurement mic is connected (or it hears nothing).
+const RTA_TOP = 10; const RTA_FLOOR = -50;
+export function rtaFeed(scope, onChange) {
+  const feed = { values: null, at: 0, get live() { return this.values && Date.now() - this.at < 2500 && this.values.some((v) => v > RTA_FLOOR + 1); } };
+  scope.sub(MODULES.rta.bars, (v) => {
+    const vals = String(v).trim().split(/\s+/).map(Number);
+    if (vals.length >= 31 && vals.every(Number.isFinite)) { feed.values = vals.slice(0, 31); feed.at = Date.now(); onChange(); }
+  });
+  const t = setInterval(() => { if (feed.values && Date.now() - feed.at > 2500) onChange(); }, 1500);
+  scope.add(() => clearInterval(t));
+  return feed;
+}
+
+/** Faint RTA bars behind a log-frequency graph, or a quiet note when there's no RTA signal. */
+function drawRta(ctx, w, hh, feed, columns = null) {
+  if (!feed) return;
+  if (!feed.live) {
+    ctx.font = '500 12px "Barlow", sans-serif'; ctx.fillStyle = css('--muted'); ctx.globalAlpha = 0.7;
+    ctx.textAlign = 'right'; ctx.fillText('RTA not connected', w - 10, 18); ctx.textAlign = 'start'; ctx.globalAlpha = 1;
+    return;
+  }
+  ctx.fillStyle = css('--rta-overlay');
+  feed.values.forEach((db, i) => {
+    const n = Math.max(0, Math.min(1, (db - RTA_FLOOR) / (RTA_TOP - RTA_FLOOR)));
+    let x0; let x1;
+    if (columns) { x0 = i * (w / columns); x1 = x0 + w / columns; } else {
+      x0 = xOf(GEQ_HZ[i] / 2 ** (1 / 6), w); x1 = xOf(GEQ_HZ[i] * 2 ** (1 / 6), w);
+    }
+    ctx.fillRect(x0 + 1, hh - n * hh, Math.max(1, x1 - x0 - 2), n * hh);
+  });
+  ctx.font = '600 11px "Barlow Condensed", sans-serif'; ctx.fillStyle = css('--muted');
+  ctx.textAlign = 'right'; ctx.fillText('RTA', w - 10, 16); ctx.textAlign = 'start';
+}
 
 const FS = 48000;
 const FMIN = 20; const FMAX = 20000;
@@ -71,7 +115,7 @@ function grid(ctx, w, hh, range, yOf) {
  * Parametric EQ graph with draggable band handles (drag = freq/gain, wheel or pinch = Q).
  * bands: catalog PEQ bands. onSelect(i) when a handle is picked.
  */
-export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {}) {
+export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta = true } = {}) {
   const canvas = h('canvas', { class: 'graph', 'aria-label': 'Parametric EQ response. Drag the numbered points to change frequency and gain.' });
   const state = bands.map(() => ({ type: 'Bell', freq: NaN, q: 1, slope: 12, gain: 0 }));
   let enabled = true; let selected = 0; let drag = null; let raf = 0;
@@ -84,19 +128,26 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {
     scope.sub(b.gain.path, (v) => { state[i].gain = parseNumber(v, 'db'); draw(); });
   });
   if (enabledPath) scope.sub(enabledPath, (v) => { enabled = /^on$/i.test(v); draw(); });
+  const feed = rta ? rtaFeed(scope, () => draw()) : null;
 
   function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
   function paint() {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
+    drawRta(ctx, w, hh, feed);
     grid(ctx, w, hh, range, (d) => yOf(d, hh));
-    // individual bands
+    // Each band in its own colour: a shaded area between 0 dB and its curve, the selected one strongest.
+    const y0 = yOf(0, hh);
     state.forEach((b, i) => {
       if (!Number.isFinite(b.freq) || Math.abs(b.gain) < 0.05) return;
+      const col = bandColor(i);
+      ctx.beginPath(); ctx.moveTo(0, y0);
+      for (let x = 0; x <= w; x += 2) ctx.lineTo(x, yOf(bandDb(b, fOf(x, w)), hh));
+      ctx.lineTo(w, y0); ctx.closePath();
+      ctx.fillStyle = withAlpha(col, i === selected ? 0.32 : 0.14); ctx.fill();
       ctx.beginPath();
       for (let x = 0; x <= w; x += 2) { const y = yOf(bandDb(b, fOf(x, w)), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-      ctx.strokeStyle = i === selected ? css('--accent-dim') : css('--band-line');
-      ctx.lineWidth = 1; ctx.stroke();
+      ctx.strokeStyle = withAlpha(col, i === selected ? 1 : 0.7); ctx.lineWidth = i === selected ? 1.75 : 1; ctx.stroke();
     });
     // sum
     ctx.beginPath();
@@ -106,7 +157,7 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {
       const y = yOf(Math.max(-range, Math.min(range, db)), hh);
       x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     }
-    ctx.strokeStyle = enabled ? css('--curve') : css('--muted');
+    ctx.strokeStyle = enabled ? css('--text') : css('--muted');
     ctx.lineWidth = 2.25; ctx.stroke();
     // handles
     ctx.font = '700 11px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -114,9 +165,9 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {
       if (!Number.isFinite(b.freq)) return;
       const x = xOf(b.freq, w); const y = yOf(Math.max(-range, Math.min(range, b.gain)), hh);
       ctx.beginPath(); ctx.arc(x, y, i === selected ? 11 : 9, 0, Math.PI * 2);
-      ctx.fillStyle = i === selected ? css('--accent') : css('--handle');
-      ctx.fill();
-      ctx.fillStyle = i === selected ? css('--on-accent') : css('--text');
+      ctx.fillStyle = bandColor(i); ctx.fill();
+      if (i === selected) { ctx.lineWidth = 2.5; ctx.strokeStyle = css('--text'); ctx.stroke(); }
+      ctx.fillStyle = '#161b21';
       ctx.fillText(String(i + 1), x, y + 0.5);
     });
     ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
@@ -169,11 +220,15 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {
 }
 
 /** Crossover magnitude per output band. bandsState: [{name, hpType, hpFreq, lpType, lpFreq, gain}] */
-export function crossoverGraph() {
+export function crossoverGraph(scope) {
   const canvas = h('canvas', { class: 'graph', 'aria-label': 'Crossover response' });
+  let lastBands = [];
+  const feed = scope ? rtaFeed(scope, () => canvas.update?.(lastBands)) : null;
   canvas.update = (bands) => {
+    lastBands = bands;
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
+    drawRta(ctx, w, hh, feed);
     const top = 6; const bottom = -42;
     const yOf = (db) => ((top - db) / (top - bottom)) * hh;
     ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
@@ -207,14 +262,14 @@ function filt(type, fc, f, high) {
 /** RTA bars from a space-separated list of 31 dB values. */
 export function rtaGraph() {
   const canvas = h('canvas', { class: 'graph rta', 'aria-label': 'Real-time analyser, 31 bands' });
-  const peaks = new Array(31).fill(-90);
+  const peaks = new Array(31).fill(-50);
   canvas.update = (values) => {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
-    const lo = -90; const hi = 0;
+    const lo = RTA_FLOOR; const hi = RTA_TOP;
     const bw = w / 31;
     ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
-    for (let d = -80; d <= 0; d += 20) { const y = Math.round(((hi - d) / (hi - lo)) * hh) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 3, y - 3); }
+    for (let d = -40; d <= 10; d += 10) { const y = Math.round(((hi - d) / (hi - lo)) * hh) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 3, y - 3); }
     values.forEach((v, i) => {
       const db = Math.max(lo, Math.min(hi, v));
       const y = ((hi - db) / (hi - lo)) * hh;
@@ -240,12 +295,14 @@ export function geqDraw(scope, bands, { range = 12 } = {}) {
   const stroke = []; // points of the current stroke, for the trail
   let raf = 0; let last = null; let drawing = false;
   bands.forEach((b, i) => scope.sub(b.path, (v) => { gains[i] = parseNumber(v, 'db'); draw(); }));
+  const feed = rtaFeed(scope, () => draw());
   const yOf = (db, hh) => hh / 2 - (db / range) * (hh / 2 - 8);
   const dbOf = (y, hh) => Math.max(-range, Math.min(range, Math.round(((hh / 2 - y) / (hh / 2 - 8)) * range * 2) / 2));
   function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
   function paint() {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
+    drawRta(ctx, w, hh, feed, n);
     const cw = w / n;
     ctx.strokeStyle = css('--grid'); ctx.lineWidth = 1;
     for (const d of [-12, -6, 0, 6, 12]) {
@@ -296,5 +353,48 @@ export function geqDraw(scope, bands, { range = 12 } = {}) {
   const end = () => { drawing = false; last = null; stroke.length = 0; draw(); };
   canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
   const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  return canvas;
+}
+
+/**
+ * AFS filters: each of the 12 notches drawn in its own colour (fixed ones solid, live ones dashed),
+ * with the RTA behind them.
+ */
+export function afsGraph(scope, filters, { isFixed }) {
+  const canvas = h('canvas', { class: 'graph', 'aria-label': 'Feedback suppression filters' });
+  const st = filters.map(() => ({ type: 'Bell', freq: NaN, gain: 0, q: 10 }));
+  let raf = 0;
+  const draw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
+  filters.forEach((f, i) => {
+    scope.sub(f.freq.path, (v) => { st[i].freq = parseNumber(v, 'hz'); draw(); });
+    scope.sub(f.gain.path, (v) => { st[i].gain = parseNumber(v, 'db'); draw(); });
+    scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); draw(); });
+  });
+  const feed = rtaFeed(scope, draw);
+  const range = 24; // dB shown below 0
+  const yOf = (db, hh) => 14 + (-Math.max(-range, Math.min(0, db)) / range) * (hh - 28);
+  function paint() {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    drawRta(ctx, w, hh, feed);
+    ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4); }
+    for (const d of [0, -6, -12, -18]) { const y = Math.round(yOf(d, hh)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 4, y - 3); }
+    st.forEach((b, i) => {
+      if (!Number.isFinite(b.freq) || b.gain > -0.05) return; // unused filter
+      const col = bandColor(i);
+      ctx.beginPath(); ctx.moveTo(0, yOf(0, hh));
+      for (let x = 0; x <= w; x += 1) ctx.lineTo(x, yOf(bandDb(b, fOf(x, w)), hh));
+      ctx.lineTo(w, yOf(0, hh)); ctx.closePath();
+      ctx.fillStyle = withAlpha(col, 0.18); ctx.fill();
+      ctx.setLineDash(isFixed(i) ? [] : [4, 3]);
+      ctx.strokeStyle = col; ctx.lineWidth = 1.75; ctx.stroke(); ctx.setLineDash([]);
+      const x = xOf(b.freq, w);
+      ctx.fillStyle = col; ctx.font = '700 12px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(String(i + 1), x, yOf(b.gain, hh) + 14); ctx.textAlign = 'start';
+    });
+  }
+  const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  canvas.redraw = draw;
   return canvas;
 }
