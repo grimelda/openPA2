@@ -4,7 +4,7 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
-import { CONTOURS, CONTOUR_MAX, CONTOUR_MIN, contourGains } from '../contours.js';
+import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, fitCurve } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
@@ -12,26 +12,79 @@ const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
 
 // ---------- Graphic EQ ----------
 // Contour state per GEQ (stereo / left / right), kept across view switches for this session.
-// base = the bands as they were before the contour (the dry signal); bands = base + mix × contour.
+// base = the bands as they were before the contour (the dry signal); bands = base + mix × contour,
+// scaled (never clipped) to fit the GEQ's range.
 const contourState = new Map();
+
+// Boost limit shared by all GEQs: bands stay at or below +6 dB unless it is unlocked. Unlocking asks
+// first and locks again after 3 minutes without GEQ changes. Never persisted, so a reload locks it.
+const BOOST_RELOCK_MS = 3 * 60 * 1000;
+const boost = Object.assign(new EventTarget(), { unlocked: false, timer: 0 });
+const boostTop = () => (boost.unlocked ? GEQ_CEIL : SAFE_BOOST);
+function setBoost(on) {
+  clearTimeout(boost.timer);
+  boost.unlocked = on;
+  if (on) boost.timer = setTimeout(() => { setBoost(false); toast(`GEQ boost limit back on: +${SAFE_BOOST} dB.`); }, BOOST_RELOCK_MS);
+  boost.dispatchEvent(new Event('change'));
+}
+const bumpBoost = () => {
+  if (!boost.unlocked) return;
+  clearTimeout(boost.timer);
+  boost.timer = setTimeout(() => { setBoost(false); toast(`GEQ boost limit back on: +${SAFE_BOOST} dB.`); }, BOOST_RELOCK_MS);
+};
+function askBoost() {
+  if (boost.unlocked) return true;
+  if (!confirm(`Allow graphic EQ boosts above +${SAFE_BOOST} dB, up to +${GEQ_CEIL} dB?\n\nLarge boosts can push amplifiers and drivers into clipping. Increases are ramped in 1 dB steps. The limit comes back on after 3 minutes without changes.`)) return false;
+  setBoost(true);
+  return true;
+}
+// Pull every band above the limit back down to it (a decrease, so it is always safe to apply at once).
+function enforceBoost(scope, bands) {
+  if (boost.unlocked) return;
+  for (const b of bands) {
+    const v = parseNumber(scope.client.values.get(b.path), 'db');
+    if (Number.isFinite(v) && v > SAFE_BOOST) scope.client.set(b.path, SAFE_BOOST.toFixed(1));
+  }
+}
+
+function boostButton(scope) {
+  const btn = h('button', { type: 'button', class: 'toggle boost-lock' }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }));
+  const sync = () => {
+    btn.classList.toggle('on', !boost.unlocked); btn.classList.toggle('unlocked', boost.unlocked);
+    btn.setAttribute('aria-pressed', String(!boost.unlocked));
+    btn.lastChild.textContent = boost.unlocked ? `Boost up to +${GEQ_CEIL} dB` : `Boost limit +${SAFE_BOOST} dB`;
+    btn.title = boost.unlocked ? 'Tap to limit boosts to +6 dB again' : 'Tap to allow boosts up to +12 dB';
+  };
+  btn.addEventListener('click', () => { if (boost.unlocked) setBoost(false); else askBoost(); });
+  scope.on(boost, 'change', sync);
+  sync();
+  return btn;
+}
 
 function geqContour(scope, g, onChange) {
   const key = g.enable.path;
-  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, base: null });
+  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, offset: 0, base: null });
   const st = contourState.get(key);
   const cur = () => g.bands.map((b) => { const v = parseNumber(scope.client.values.get(b.path), 'db'); return Number.isFinite(v) ? v : 0; });
-  const gains = () => contourGains(st.id, st.invert);
-  const wet = () => { const c = gains(); return c && st.base.map((v, i) => v + (st.mix / 100) * c[i]); };
-  let applying = false; let raf = 0;
+  const gains = () => contourGains(st.id, st.invert, { top: boostTop(), offset: st.offset / 100 });
+  const wet = () => { const c = gains(); return c && fitCurve(st.base.map((v, i) => v + (st.mix / 100) * c[i]), boostTop()); };
+  let applying = false; let raf = 0; let rampT = 0;
+  // Send the target curve. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
   const apply = () => {
+    clearTimeout(rampT);
     const w = wet(); if (!w) return;
+    let more = false;
     applying = true;
     w.forEach((v, i) => {
-      const db = Math.max(-12, Math.min(12, Math.round(v * 2) / 2));
+      const target = Math.max(GEQ_FLOOR, Math.min(boostTop(), Math.round(v * 2) / 2));
       const p = g.bands[i];
-      if (parseNumber(scope.client.values.get(p.path), 'db') !== db) scope.client.set(p.path, db.toFixed(1));
+      const now = parseNumber(scope.client.values.get(p.path), 'db');
+      let next = target;
+      if (Number.isFinite(now) && target - now > 1) { next = now + 1; more = true; }
+      if (now !== next) scope.client.set(p.path, next.toFixed(1));
     });
     applying = false;
+    if (more) rampT = setTimeout(apply, 80);
     onChange();
   };
   const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(apply); onChange(); };
@@ -42,33 +95,40 @@ function geqContour(scope, g, onChange) {
     const c = gains(); const db = parseNumber(v, 'db');
     if (c && Number.isFinite(db)) st.base[i] = db - (st.mix / 100) * c[i];
   }));
+  scope.on(boost, 'change', () => { if (st.base) schedule(); });
 
   const sel = h('select', { 'aria-label': 'Loudness contour' },
     ...CONTOURS.map((c) => h('option', { value: c.id, selected: c.id === st.id }, c.label)));
   const note = h('span', { class: 'hint contour-note' });
-  const invBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': String(st.invert) }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }, 'Invert'));
-  const mixParam = { path: `local:geq-mix:${key}`, label: 'Dry / wet', unit: '%', min: 0, max: 100, step: 1 };
-  const mix = fader(scope, mixParam, {
+  const invBtn = h('button', { type: 'button', class: 'toggle' }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }, 'Invert'));
+  const mix = fader(scope, { path: `local:geq-mix:${key}`, label: 'Dry / wet', unit: '%', min: 0, max: 100, step: 1 }, {
     compact: true,
     format: (v) => `${Math.round(v)}% wet`,
     sender: (v) => { st.mix = v; mix.setValue(v); if (st.base) schedule(); },
   });
   mix.setValue(st.mix);
+  const off = fader(scope, { path: `local:geq-offset:${key}`, label: 'Offset', unit: '%', min: -100, max: 100, step: 1, center: 0 }, {
+    compact: true,
+    format: (v) => (Math.round(v) === 0 ? 'centre' : `${Math.abs(Math.round(v))}% ${v > 0 ? 'up' : 'down'}`),
+    sender: (v) => { st.offset = v; off.setValue(v); if (st.base) schedule(); },
+  });
+  off.setValue(st.offset);
   const sync = () => {
     const c = CONTOURS.find((x) => x.id === st.id);
     const on = st.id !== 'none';
-    invBtn.disabled = !on; mix.classList.toggle('disabled', !on);
+    invBtn.disabled = !on; mix.classList.toggle('disabled', !on); off.classList.toggle('disabled', !on);
     invBtn.setAttribute('aria-pressed', String(st.invert)); invBtn.classList.toggle('on', st.invert);
     note.textContent = on
-      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Peak +${CONTOUR_MAX} dB, floor ${CONTOUR_MIN} dB${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
+      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Scaled to fill ${GEQ_FLOOR} … +${boostTop()} dB${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
       : 'Pick a contour to lay it over your current curve.';
   };
+  scope.on(boost, 'change', sync);
   sel.addEventListener('change', () => {
     const was = st.id; st.id = sel.value;
     if (st.id === 'none') {
-      // Off: back to the dry curve.
+      // Off: back to the dry curve (fitted, not clipped, if it was edited past the limit).
       const base = st.base; st.base = null;
-      if (base) { applying = true; base.forEach((v, i) => scope.client.set(g.bands[i].path, Math.max(-12, Math.min(12, Math.round(v * 2) / 2)).toFixed(1))); applying = false; }
+      if (base) { applying = true; fitCurve(base, boostTop()).forEach((v, i) => scope.client.set(g.bands[i].path, (Math.round(v * 2) / 2).toFixed(1))); applying = false; }
       onChange();
     } else {
       if (was === 'none' || !st.base) st.base = cur();
@@ -82,25 +142,30 @@ function geqContour(scope, g, onChange) {
     onclick: () => { st.base = null; st.id = 'none'; sel.value = 'none'; sync(); onChange(); },
   }, 'Keep');
   sync();
-  scope.add(() => cancelAnimationFrame(raf));
+  scope.add(() => { cancelAnimationFrame(raf); clearTimeout(rampT); });
   const overlay = () => {
     const c = gains(); if (!c || !st.base) return null;
-    return { full: st.base.map((v, i) => v + c[i]), wet: wet(), floor: Math.min(...st.base) + CONTOUR_MIN };
+    return { full: fitCurve(st.base.map((v, i) => v + c[i]), boostTop()), wet: wet() };
   };
   const el = h('div', { class: 'geq-contour' },
     h('div', { class: 'row wrap' }, h('label', { class: 'field-label' }, 'Contour'), sel, invBtn, keep),
-    mix, note);
-  return { el, overlay };
+    mix, off, note);
+  return { el, overlay, active: () => !!st.base };
 }
 
 export function geqView(scope, cfg) {
+  // Every GEQ change made here keeps an unlocked boost limit open; locking pulls bands back to +6.
+  scope.on(scope.client, 'value', (e) => { if (e.detail.local && /GEQ\\/.test(e.detail.path)) bumpBoost(); });
   const make = (g, name) => {
-    const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
+    const guard = { softMax: () => (boost.unlocked ? null : SAFE_BOOST), allowPast: askBoost, slew: 1, slewAbove: SAFE_BOOST };
+    const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, guard, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
     let drawSurface = null;
     const contour = geqContour(scope, g, () => drawSurface?.refresh());
-    drawSurface = geqDraw(scope, g.bands, { overlay: contour.overlay });
+    drawSurface = geqDraw(scope, g.bands, { overlay: contour.overlay, top: boostTop });
+    // With a contour on, it re-fits itself to the new limit; otherwise bands above +6 are pulled down.
+    scope.on(boost, 'change', () => { if (!contour.active()) enforceBoost(scope, g.bands); drawSurface.refresh(); });
     return h('div', { class: 'geq-block' },
-      h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), choice(scope, g.curve, { labels: { PerformanceVenue: 'Venue', MyBand: 'My band' }, select: true })),
+      h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), choice(scope, g.curve, { labels: { PerformanceVenue: 'Venue', MyBand: 'My band' }, select: true }), boostButton(scope)),
       contour.el,
       // Drawing surface and faders share one scroll area, so each column lines up with its fader.
       h('div', { class: 'geq-scroll' },
@@ -115,7 +180,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, 'Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sits on top of your curve: the dashed line is the full contour, the solid line is it at the current dry/wet mix; edits you make underneath are kept. Off returns to your curve, Keep makes the result your new curve.'));
+    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour is stretched to fill the GEQ's range and sits on top of your curve: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Off returns to your curve, Keep makes the result your new curve. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------

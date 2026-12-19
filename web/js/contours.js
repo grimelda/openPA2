@@ -1,12 +1,14 @@
 // Loudness / weighting contours for the graphic EQ, evaluated at the PA2's 31 GEQ centre frequencies.
 // Each curve is first normalised to 0 dB at 1 kHz (as apu.software/contour does). Applied as-is it is a
 // weighting (the ear's sensitivity: lows and highs pulled down); inverted it becomes loudness
-// compensation (lows and highs lifted). The result is then shifted so its highest band is exactly
-// CONTOUR_MAX dB, and everything below is suppression, floored at CONTOUR_MIN dB.
+// compensation (lows and highs lifted). The shape is then stretched to fill the GEQ's range exactly
+// (lowest band at −12 dB, highest at the boost limit), so nothing is ever clipped, and an offset can
+// squash it towards the top or the bottom, again without clipping.
 import { GEQ_HZ } from './catalog.js';
 
-export const CONTOUR_MAX = 6;
-export const CONTOUR_MIN = -24;
+export const GEQ_FLOOR = -12; // the PA2's GEQ faders run −12 … +12 dB
+export const GEQ_CEIL = 12;
+export const SAFE_BOOST = 6; // boosts above this need the GEQ boost limit unlocked
 
 const log10 = Math.log10;
 
@@ -83,13 +85,23 @@ export const CONTOURS = [
 
 /**
  * The contour's 31 GEQ gains in dB (unrounded), or null for 'none'.
- * Normalised to 0 dB at 1 kHz, optionally inverted, shifted so the top band is +6 dB, floored at −24 dB.
+ * top: the highest gain allowed (+6 with the boost limit on, +12 off).
+ * offset −1 … 1: 0 keeps the shape; positive squashes it up towards `top`, negative down towards −12.
+ * Endpoints stay put and the curve stays monotonic in its own values, so no band is ever clipped.
  */
-export function contourGains(id, invert = false) {
+export function contourGains(id, invert = false, { top = SAFE_BOOST, offset = 0 } = {}) {
   const c = CONTOURS.find((x) => x.id === id);
   if (!c?.fn) return null;
   const ref = c.fn(1000);
   const raw = GEQ_HZ.map((f) => (invert ? -1 : 1) * (c.fn(f) - ref));
-  const shift = CONTOUR_MAX - Math.max(...raw);
-  return raw.map((v) => Math.max(CONTOUR_MIN, v + shift));
+  const lo = Math.min(...raw); const span = Math.max(...raw) - lo || 1;
+  const e = 3 ** -Math.max(-1, Math.min(1, offset));
+  return raw.map((v) => GEQ_FLOOR + (top - GEQ_FLOOR) * ((v - lo) / span) ** e);
+}
+
+/** Scale a curve towards 0 dB just enough to fit [GEQ_FLOOR, top]: a shape-preserving fit instead of a clip. */
+export function fitCurve(vals, top) {
+  const hi = Math.max(...vals); const lo = Math.min(...vals);
+  const s = Math.min(1, hi > top ? top / hi : 1, lo < GEQ_FLOOR ? GEQ_FLOOR / lo : 1);
+  return vals.map((v) => v * s);
 }

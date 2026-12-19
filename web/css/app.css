@@ -376,3 +376,5 @@ select { width: auto; }
 .geq-contour .fader.disabled { opacity: .45; pointer-events: none; }
 .geq-contour .toggle:disabled { opacity: .45; cursor: default; }
 .contour-note { margin: 0; }
+.toggle.boost-lock.unlocked { border-color: var(--red); color: var(--red); }
+.toggle.boost-lock.unlocked .led { background: var(--red); box-shadow: 0 0 8px 1px rgba(255,93,93,.5); }

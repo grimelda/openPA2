@@ -20,7 +20,7 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 
 | | |
 |---|---|
-| Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves; **draw a curve across the spectrum** in one stroke, faders for fine tuning; **loudness contours** (ISO 226 at 40/60/80 phon, A, C, K, ITU-R 468) laid over your curve, with invert and a dry/wet mix |
+| Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves; **draw a curve across the spectrum** in one stroke, faders for fine tuning; **loudness contours** (ISO 226 at 40/60/80 phon, A, C, K, ITU-R 468) stretched to the full −12…+12 dB range without clipping, with invert, offset and a dry/wet mix; **+6 dB boost limit** (unlock with confirmation, ramped increases, relocks after 3 min) |
 | AutoEQ and output PEQs | 8 bands each in their own colour, drawn as a response curve you drag directly |
 | RTA overlay | when the measurement mic is connected, the analyser shows behind the GEQ, AutoEQ, PEQ, AFS and crossover graphs |
 | Crossover | edit directly on the graph (drag each band's high-pass, low-pass and gain handles), one compact panel per band, graph pinned on phones; 2- or 3-way, mono sub, shown low → high. each low-pass can follow the next band's high-pass (on by default), so moving either one moves both, or be set separately; gain, polarity, response plot, master attenuator (+6 dB to −∞) and speaker protection |

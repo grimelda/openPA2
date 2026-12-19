@@ -291,7 +291,7 @@ export function rtaGraph() {
  * spectrum and every band you pass is set to the height of your line. Bands between two
  * pointer samples are interpolated, so fast strokes leave no gaps.
  */
-export function geqDraw(scope, bands, { range = 12, overlay = null } = {}) {
+export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => range } = {}) {
   const canvas = h('canvas', { class: 'graph geq-draw', 'aria-label': 'Draw the graphic EQ curve: drag across the bands to set their gain' });
   const n = bands.length;
   const gains = new Array(n).fill(NaN);
@@ -303,7 +303,7 @@ export function geqDraw(scope, bands, { range = 12, overlay = null } = {}) {
   // shaded as beyond what the PA2's faders can reach.
   let lo = -range;
   const yOf = (db, hh) => 8 + ((range - db) / (range - lo)) * (hh - 16);
-  const dbOf = (y, hh) => Math.max(-range, Math.min(range, Math.round((range - ((y - 8) / (hh - 16)) * (range - lo)) * 2) / 2));
+  const dbOf = (y, hh) => Math.max(-range, Math.min(top(), Math.round((range - ((y - 8) / (hh - 16)) * (range - lo)) * 2) / 2));
   function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
   canvas.refresh = draw;
   function paint() {
@@ -326,6 +326,15 @@ export function geqDraw(scope, bands, { range = 12, overlay = null } = {}) {
       ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid');
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
       if (lo < -range) { ctx.fillStyle = css('--muted'); ctx.fillText(`${d > 0 ? '+' : ''}${d}`, 3, y - 2); }
+    }
+    if (top() < range) {
+      // Boost limit: a red dashed line, with the band above it greyed.
+      const yl = Math.round(yOf(top(), hh)) + 0.5;
+      ctx.fillStyle = css('--grid'); ctx.globalAlpha = 0.3; ctx.fillRect(0, 0, w, yl); ctx.globalAlpha = 1;
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = css('--red'); ctx.globalAlpha = 0.8;
+      ctx.beginPath(); ctx.moveTo(0, yl); ctx.lineTo(w, yl); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+      ctx.font = '500 11px "Barlow", sans-serif'; ctx.fillStyle = css('--red');
+      ctx.fillText(`boost limit +${top()} dB`, 8, yl - 4);
     }
     if (ov) {
       // The full (100% wet) contour, dashed, and the curve at the current mix, both before the device's clamp.

@@ -130,6 +130,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
       if (past && !allowPastLimit) {
         // Drags stop at the protective limit (or where they started, if already past it).
         if (!jump) { const cur = Number.isFinite(value) ? value : null; v = lo != null && v < lo ? Math.min(lo, cur ?? lo) : Math.max(hi, cur ?? hi); }
+        else if (guard.allowPast) { if (!guard.allowPast(v)) { render(); return; } } // shared unlock, not per fader
         else if (confirm(guard.limitText ? guard.limitText(v) : `${formatDisplay(v, p.unit)} is outside the safe range. Set it anyway?`)) allowPastLimit = true;
         else { render(); return; }
       }
@@ -137,7 +138,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
       if (jump && guard.maxJump && from != null && v - from > guard.maxJump
         && !confirm(`Raise ${label} by ${(v - from).toFixed(1)} dB in one step, to ${formatDisplay(v, p.unit)}?`)) { render(); return; }
       clearInterval(ramp); ramp = null;
-      if (guard.slew && from != null && v - from > guard.slew) {
+      if (guard.slew && from != null && v - from > guard.slew && (guard.slewAbove == null || v > guard.slewAbove)) {
         // Ramp increases so a mistake is audible before it reaches full level.
         let cur = from;
         value = v; outState = null; render(); onValue?.(v);
