@@ -347,6 +347,8 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
       line(ov.full, [5, 5], 0.55, 1.5);
       line(ov.wet, [], 0.9, 1.5);
     }
+    // Bands changed by hand while a contour is on: ringed in white.
+    const marks = ov?.overrides;
     const y0 = yOf(0, hh);
     gains.forEach((g, i) => {
       if (!Number.isFinite(g)) return;
@@ -358,6 +360,10 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
     gains.forEach((g, i) => { const x = (i + 0.5) * cw; const y = yOf(Number.isFinite(g) ? g : 0, hh); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.strokeStyle = css('--curve'); ctx.lineWidth = 2.25; ctx.stroke();
     gains.forEach((g, i) => { ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 3, 0, Math.PI * 2); ctx.fillStyle = css('--curve'); ctx.fill(); });
+    if (marks?.size) {
+      ctx.strokeStyle = css('--text'); ctx.lineWidth = 2;
+      for (const i of marks.keys()) { const g = gains[i]; ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 6.5, 0, Math.PI * 2); ctx.stroke(); }
+    }
     if (stroke.length > 1) {
       ctx.beginPath(); stroke.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.strokeStyle = css('--text'); ctx.globalAlpha = 0.35; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.globalAlpha = 1;

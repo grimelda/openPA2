@@ -98,10 +98,3 @@ export function contourGains(id, invert = false, { top = SAFE_BOOST, offset = 0 
   const e = 3 ** -Math.max(-1, Math.min(1, offset));
   return raw.map((v) => GEQ_FLOOR + (top - GEQ_FLOOR) * ((v - lo) / span) ** e);
 }
-
-/** Scale a curve towards 0 dB just enough to fit [GEQ_FLOOR, top]: a shape-preserving fit instead of a clip. */
-export function fitCurve(vals, top) {
-  const hi = Math.max(...vals); const lo = Math.min(...vals);
-  const s = Math.min(1, hi > top ? top / hi : 1, lo < GEQ_FLOOR ? GEQ_FLOOR / lo : 1);
-  return vals.map((v) => v * s);
-}

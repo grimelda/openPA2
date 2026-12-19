@@ -4,7 +4,7 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
-import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, fitCurve } from '../contours.js';
+import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
@@ -12,8 +12,8 @@ const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
 
 // ---------- Graphic EQ ----------
 // Contour state per GEQ (stereo / left / right), kept across view switches for this session.
-// base = the bands as they were before the contour (the dry signal); bands = base + mix × contour,
-// scaled (never clipped) to fit the GEQ's range.
+// While a contour is on, every band is simply: contour × mix, unless you changed that band by hand,
+// in which case it keeps your value (an override) until you revert it or pick another contour.
 const contourState = new Map();
 
 // Boost limit shared by all GEQs: bands stay at or below +6 dB unless it is unlocked. Unlocking asks
@@ -63,20 +63,24 @@ function boostButton(scope) {
 
 function geqContour(scope, g, onChange) {
   const key = g.enable.path;
-  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, offset: 0, base: null });
+  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, offset: 0, overrides: new Map() });
   const st = contourState.get(key);
-  const cur = () => g.bands.map((b) => { const v = parseNumber(scope.client.values.get(b.path), 'db'); return Number.isFinite(v) ? v : 0; });
-  const gains = () => contourGains(st.id, st.invert, { top: boostTop(), offset: st.offset / 100 });
-  const wet = () => { const c = gains(); return c && fitCurve(st.base.map((v, i) => v + (st.mix / 100) * c[i]), boostTop()); };
+  const on = () => st.id !== 'none';
+  const shape = () => contourGains(st.id, st.invert, { top: boostTop(), offset: st.offset / 100 });
+  const round = (v) => Math.round(v * 2) / 2;
+  // What each band should be: your override, else the contour at the current mix.
+  const targets = () => {
+    const c = shape(); if (!c) return null;
+    return c.map((v, i) => (st.overrides.has(i) ? Math.min(boostTop(), st.overrides.get(i)) : round(v * st.mix / 100)));
+  };
   let applying = false; let raf = 0; let rampT = 0;
-  // Send the target curve. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
+  // Send the targets. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
   const apply = () => {
     clearTimeout(rampT);
-    const w = wet(); if (!w) return;
+    const t = targets(); if (!t) return;
     let more = false;
     applying = true;
-    w.forEach((v, i) => {
-      const target = Math.max(GEQ_FLOOR, Math.min(boostTop(), Math.round(v * 2) / 2));
+    t.forEach((target, i) => {
       const p = g.bands[i];
       const now = parseNumber(scope.client.values.get(p.path), 'db');
       let next = target;
@@ -85,17 +89,20 @@ function geqContour(scope, g, onChange) {
     });
     applying = false;
     if (more) rampT = setTimeout(apply, 80);
-    onChange();
+    refresh();
   };
   const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(apply); onChange(); };
-  // A band changed by hand (fader, drawing, Flatten) while a contour is on moves the dry curve under it,
-  // so the contour stays on top of your edit instead of overwriting it.
+  // Any band you change by hand (fader, drawing, Flatten) while a contour is on becomes an override.
   g.bands.forEach((b, i) => scope.sub(b.path, (v, local) => {
-    if (applying || !local || !st.base) return;
-    const c = gains(); const db = parseNumber(v, 'db');
-    if (c && Number.isFinite(db)) st.base[i] = db - (st.mix / 100) * c[i];
+    if (applying || !local || !on()) return;
+    const db = parseNumber(v, 'db');
+    if (Number.isFinite(db)) { st.overrides.set(i, db); refresh(); }
   }));
-  scope.on(boost, 'change', () => { if (st.base) schedule(); });
+  scope.on(boost, 'change', () => {
+    if (!on()) return;
+    for (const [i, v] of st.overrides) if (v > boostTop()) st.overrides.set(i, boostTop());
+    schedule();
+  });
 
   const sel = h('select', { 'aria-label': 'Loudness contour' },
     ...CONTOURS.map((c) => h('option', { value: c.id, selected: c.id === st.id }, c.label)));
@@ -104,53 +111,50 @@ function geqContour(scope, g, onChange) {
   const mix = fader(scope, { path: `local:geq-mix:${key}`, label: 'Dry / wet', unit: '%', min: 0, max: 100, step: 1 }, {
     compact: true,
     format: (v) => `${Math.round(v)}% wet`,
-    sender: (v) => { st.mix = v; mix.setValue(v); if (st.base) schedule(); },
+    sender: (v) => { st.mix = v; mix.setValue(v); if (on()) schedule(); },
   });
   mix.setValue(st.mix);
   const off = fader(scope, { path: `local:geq-offset:${key}`, label: 'Offset', unit: '%', min: -100, max: 100, step: 1, center: 0 }, {
     compact: true,
     format: (v) => (Math.round(v) === 0 ? 'centre' : `${Math.abs(Math.round(v))}% ${v > 0 ? 'up' : 'down'}`),
-    sender: (v) => { st.offset = v; off.setValue(v); if (st.base) schedule(); },
+    sender: (v) => { st.offset = v; off.setValue(v); if (on()) schedule(); },
   });
   off.setValue(st.offset);
-  const sync = () => {
+  // Overrides: one chip per hand-edited band (tap to revert it), plus Revert all.
+  const chips = h('div', { class: 'override-chips' });
+  const revertAll = h('button', { class: 'btn ghost', type: 'button', onclick: () => { st.overrides.clear(); schedule(); } }, 'Revert all');
+  const overrideRow = h('div', { class: 'row wrap override-row' }, h('span', { class: 'field-label' }, 'Changed by hand'), chips, revertAll);
+  function refresh() {
     const c = CONTOURS.find((x) => x.id === st.id);
-    const on = st.id !== 'none';
-    invBtn.disabled = !on; mix.classList.toggle('disabled', !on); off.classList.toggle('disabled', !on);
+    invBtn.disabled = !on(); mix.classList.toggle('disabled', !on()); off.classList.toggle('disabled', !on());
     invBtn.setAttribute('aria-pressed', String(st.invert)); invBtn.classList.toggle('on', st.invert);
-    note.textContent = on
-      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Scaled to fill ${GEQ_FLOOR} … +${boostTop()} dB${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
-      : 'Pick a contour to lay it over your current curve.';
-  };
-  scope.on(boost, 'change', sync);
+    note.textContent = on()
+      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Runs from ${GEQ_FLOOR} to +${boostTop()} dB at 100% wet${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
+      : 'Pick a contour to set the bands to it.';
+    const list = [...st.overrides.entries()].sort((x, y) => x[0] - y[0]);
+    chips.replaceChildren(...list.map(([i, db]) => h('button', {
+      type: 'button', class: 'chip', title: `Back to the contour at ${GEQ_BANDS[i]}`,
+      onclick: () => { st.overrides.delete(i); schedule(); },
+    }, `${GEQ_BANDS[i]} ${db > 0 ? '+' : ''}${db.toFixed(1)} ×`)));
+    overrideRow.hidden = !on() || !list.length;
+    onChange();
+  }
   sel.addEventListener('change', () => {
-    const was = st.id; st.id = sel.value;
-    if (st.id === 'none') {
-      // Off: back to the dry curve (fitted, not clipped, if it was edited past the limit).
-      const base = st.base; st.base = null;
-      if (base) { applying = true; fitCurve(base, boostTop()).forEach((v, i) => scope.client.set(g.bands[i].path, (Math.round(v * 2) / 2).toFixed(1))); applying = false; }
-      onChange();
-    } else {
-      if (was === 'none' || !st.base) st.base = cur();
-      schedule();
-    }
-    sync();
+    st.id = sel.value;
+    st.overrides.clear(); // a new contour starts clean
+    if (on()) schedule(); else refresh(); // Off leaves the bands as they are
   });
-  invBtn.addEventListener('click', () => { if (st.id === 'none') return; st.invert = !st.invert; sync(); schedule(); });
-  const keep = h('button', {
-    class: 'btn ghost', type: 'button', title: 'Keep the bands as they are now and turn the contour off',
-    onclick: () => { st.base = null; st.id = 'none'; sel.value = 'none'; sync(); onChange(); },
-  }, 'Keep');
-  sync();
+  invBtn.addEventListener('click', () => { if (!on()) return; st.invert = !st.invert; schedule(); });
   scope.add(() => { cancelAnimationFrame(raf); clearTimeout(rampT); });
   const overlay = () => {
-    const c = gains(); if (!c || !st.base) return null;
-    return { full: fitCurve(st.base.map((v, i) => v + c[i]), boostTop()), wet: wet() };
+    const c = shape(); if (!c) return null;
+    return { full: c, wet: c.map((v) => v * st.mix / 100), overrides: st.overrides };
   };
   const el = h('div', { class: 'geq-contour' },
-    h('div', { class: 'row wrap' }, h('label', { class: 'field-label' }, 'Contour'), sel, invBtn, keep),
-    mix, off, note);
-  return { el, overlay, active: () => !!st.base };
+    h('div', { class: 'row wrap' }, h('label', { class: 'field-label' }, 'Contour'), sel, invBtn),
+    mix, off, note, overrideRow);
+  queueMicrotask(refresh);
+  return { el, overlay, active: on, overrides: () => (on() ? st.overrides : null) };
 }
 
 export function geqView(scope, cfg) {
@@ -159,8 +163,12 @@ export function geqView(scope, cfg) {
   const make = (g, name) => {
     const guard = { softMax: () => (boost.unlocked ? null : SAFE_BOOST), allowPast: askBoost, slew: 1, slewAbove: SAFE_BOOST };
     const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, guard, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
-    let drawSurface = null;
-    const contour = geqContour(scope, g, () => drawSurface?.refresh());
+    let drawSurface = null; let contour = null;
+    contour = geqContour(scope, g, () => {
+      drawSurface?.refresh();
+      const ov = contour?.overrides();
+      faders.forEach((f, i) => f.classList.toggle('overridden', !!ov?.has(i)));
+    });
     drawSurface = geqDraw(scope, g.bands, { overlay: contour.overlay, top: boostTop });
     // With a contour on, it re-fits itself to the new limit; otherwise bands above +6 are pulled down.
     scope.on(boost, 'change', () => { if (!contour.active()) enforceBoost(scope, g.bands); drawSurface.refresh(); });
@@ -180,7 +188,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour is stretched to fill the GEQ's range and sits on top of your curve: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Off returns to your curve, Keep makes the result your new curve. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
+    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sets every band: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Bands you change by hand keep your value and are ringed; tap one under "Changed by hand" to put it back on the contour. Picking another contour clears them; dry/wet and offset never do. Off leaves the bands as they are. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
