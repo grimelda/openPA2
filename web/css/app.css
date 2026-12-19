@@ -329,7 +329,7 @@ select { width: auto; }
 .rail { display: flex; align-items: flex-end; gap: 10px; flex: none; margin-left: auto; }
 .rail-group { display: flex; flex-direction: column; gap: 3px; }
 .rail-title { font: 600 11px var(--cond); color: var(--muted); }
-.rail .btn.danger { padding: 4px 8px; font-size: 13px; align-self: flex-end; }
+.rail .mute-all { align-self: flex-start; }
 .mt-row { display: flex; gap: 4px; }
 .mt-strip { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .meter { display: flex; flex-direction: column; align-items: center; gap: 2px; }

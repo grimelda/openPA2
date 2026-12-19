@@ -500,8 +500,26 @@ export function metersRail(scope, cfg) {
     });
   });
   const all = cfg.outputs.flatMap((b) => [MODULES.outputs[b].muteL.path, MODULES.outputs[b].muteR.path]);
-  const panic = h('button', { class: 'btn danger small', type: 'button', title: 'Mute every output now',
-    onclick: () => { for (const p of all) scope.client.set(p, 'On'); toast('All outputs muted.'); } }, 'Mute all');
+  // MUTE: one toggle for every output. Lit when all outputs are muted. Turning it off unmutes only the
+  // outputs it muted, so a channel you had muted on its own stays muted.
+  const panic = h('button', { class: 'toggle mute mute-all', type: 'button', 'aria-pressed': 'false' }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }, 'MUTE'));
+  let mutedByMe = [];
+  const isOn = (p) => /^on$/i.test(scope.client.values.get(p) || '');
+  const syncPanic = () => { const on = all.every(isOn); panic.classList.toggle('on', on); panic.setAttribute('aria-pressed', String(on)); panic.title = on ? 'Unmute the outputs MUTE muted' : 'Mute every output now'; };
+  all.forEach((p) => scope.sub(p, syncPanic));
+  panic.addEventListener('click', () => {
+    if (all.every(isOn)) {
+      const back = mutedByMe.length ? mutedByMe : all;
+      for (const p of back) scope.client.set(p, 'Off');
+      mutedByMe = [];
+      toast('Outputs unmuted.');
+    } else {
+      mutedByMe = all.filter((p) => !isOn(p));
+      for (const p of all) scope.client.set(p, 'On');
+      toast('All outputs muted.');
+    }
+    syncPanic();
+  });
   return h('div', { class: 'rail', role: 'group', 'aria-label': 'Levels and output mutes' },
     h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins), panic),
     h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)));
