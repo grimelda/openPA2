@@ -211,7 +211,7 @@ export function toggle(scope, p, { label = p.label, onText = 'On', offText = 'Of
 // ---------- Segmented choice ----------
 export function choice(scope, p, { label = p.label, labels = {}, select = p.options.length > 4, guard = null, also = [] } = {}) {
   let current = null;
-  const ok = (v) => { if (guard && !guard(v, current)) return false; for (const x of also) scope.client.set(x, v); return true; };
+  const ok = (v) => { if (guard && !guard(v, current)) return false; for (const x of (typeof also === 'function' ? also() : also)) scope.client.set(x, v); return true; };
   if (select) {
     const sel = h('select', { 'aria-label': label }, p.options.map((o) => h('option', { value: o }, labels[o] || o)));
     scope.sub(p.path, (v) => { current = v; if (!p.options.includes(v)) sel.append(h('option', { value: v }, v)); sel.value = v; });
