@@ -1,0 +1,13 @@
+{
+  "name": "openPA2",
+  "short_name": "openPA2",
+  "description": "Open control app for the dbx DriveRack PA2",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#161b21",
+  "theme_color": "#161b21",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

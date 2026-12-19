@@ -1,0 +1,15 @@
+// Offline cache for the hosted (https) copy, so it opens at a gig with no internet.
+const CACHE = 'openpa2-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', 'index.html', 'css/app.css', 'js/app.js', 'js/client.js', 'js/codec.js',
+    'js/catalog.js', 'js/transports.js', 'js/sim-core.js', 'js/ui/widgets.js', 'js/ui/graphs.js', 'js/ui/views.js', 'icons/icon.svg',
+    'fonts/barlow-latin-400-normal.woff2', 'fonts/barlow-latin-500-normal.woff2', 'fonts/barlow-latin-600-normal.woff2',
+    'fonts/barlow-condensed-latin-500-normal.woff2', 'fonts/barlow-condensed-latin-600-normal.woff2', 'fonts/barlow-condensed-latin-700-normal.woff2'])));
+  self.skipWaiting();
+});
+self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))));
+// Network first, cache as fallback: updates arrive when online, the app still opens offline.
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(fetch(e.request).then((r) => { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); return r; }).catch(() => caches.match(e.request)));
+});

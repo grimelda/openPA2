@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.openpa2'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'org.openpa2'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0"
+    }
+
+    signingConfigs {
+        release {
+            // CI: provide a keystore through these environment variables (see ANDROID.md).
+            def ks = System.getenv('PA2_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('PA2_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('PA2_KEY_ALIAS')
+                keyPassword System.getenv('PA2_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig System.getenv('PA2_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    sourceSets {
+        main.assets.srcDirs += "$buildDir/generated/webassets"
+    }
+}
+
+// Bundle the browser app (../../web) into the APK as assets/web.
+def copyWeb = tasks.register('copyWebAssets', Copy) {
+    from("$rootDir/../web") { exclude 'sw.js' }
+    into "$buildDir/generated/webassets/web"
+}
+tasks.named('preBuild') { dependsOn copyWeb }

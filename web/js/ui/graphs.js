@@ -1,0 +1,230 @@
+// Canvas graphs: parametric EQ response with draggable bands, crossover, GEQ curve and RTA.
+import { parseNumber, formatDisplay, formatForDevice } from '../codec.js';
+import { h } from './widgets.js';
+
+const FS = 48000;
+const FMIN = 20; const FMAX = 20000;
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+export function xOf(f, w) { return (Math.log(f / FMIN) / Math.log(FMAX / FMIN)) * w; }
+export function fOf(x, w) { return FMIN * (FMAX / FMIN) ** (x / w); }
+
+/** Magnitude (dB) of one PEQ band at frequency f, from the RBJ audio-EQ cookbook. */
+export function bandDb(b, f) {
+  if (!b || !Number.isFinite(b.gain) || !Number.isFinite(b.freq) || Math.abs(b.gain) < 0.01) return 0;
+  const A = 10 ** (b.gain / 40);
+  const w0 = (2 * Math.PI * Math.min(b.freq, FS / 2.1)) / FS;
+  const cw = Math.cos(w0); const sw = Math.sin(w0);
+  let b0; let b1; let b2; let a0; let a1; let a2;
+  if (b.type === 'Low Shelf' || b.type === 'High Shelf') {
+    const S = Math.min(1.25, Math.max(0.1, (b.slope || 12) / 12));
+    const alpha = (sw / 2) * Math.sqrt((A + 1 / A) * (1 / S - 1) + 2);
+    const k = 2 * Math.sqrt(A) * alpha;
+    if (b.type === 'Low Shelf') {
+      b0 = A * ((A + 1) - (A - 1) * cw + k); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - k);
+      a0 = (A + 1) + (A - 1) * cw + k; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - k;
+    } else {
+      b0 = A * ((A + 1) + (A - 1) * cw + k); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - k);
+      a0 = (A + 1) - (A - 1) * cw + k; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - k;
+    }
+  } else {
+    const alpha = sw / (2 * Math.max(0.1, b.q || 1));
+    b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A; a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+  }
+  const w = (2 * Math.PI * f) / FS;
+  const c1 = Math.cos(w); const s1 = Math.sin(w); const c2 = Math.cos(2 * w); const s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2; const ni = -(b1 * s1 + b2 * s2);
+  const dr = a0 + a1 * c1 + a2 * c2; const di = -(a1 * s1 + a2 * s2);
+  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+
+function setupCanvas(canvas) {
+  const r = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(10, r.width); const hgt = Math.max(10, r.height);
+  if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, hgt);
+  return { ctx, w, h: hgt };
+}
+
+function grid(ctx, w, hh, range, yOf) {
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = css('--grid');
+  ctx.fillStyle = css('--muted');
+  ctx.font = '500 11px "Barlow Condensed", sans-serif';
+  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    const x = Math.round(xOf(f, w)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke();
+    if (f > 20 && f < 20000) ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4);
+  }
+  for (let d = -range; d <= range; d += range / 2) {
+    const y = Math.round(yOf(d)) + 0.5;
+    ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid');
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    if (d !== 0) ctx.fillText(`${d > 0 ? '+' : ''}${d}`, 4, y - 3);
+  }
+}
+
+/**
+ * Parametric EQ graph with draggable band handles (drag = freq/gain, wheel or pinch = Q).
+ * bands: catalog PEQ bands. onSelect(i) when a handle is picked.
+ */
+export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {}) {
+  const canvas = h('canvas', { class: 'graph', 'aria-label': 'Parametric EQ response. Drag the numbered points to change frequency and gain.' });
+  const state = bands.map(() => ({ type: 'Bell', freq: NaN, q: 1, slope: 12, gain: 0 }));
+  let enabled = true; let selected = 0; let drag = null; let raf = 0;
+  const yOf = (db, hh) => hh / 2 - (db / range) * (hh / 2 - 10);
+  bands.forEach((b, i) => {
+    scope.sub(b.type.path, (v) => { state[i].type = v; draw(); });
+    scope.sub(b.freq.path, (v) => { state[i].freq = parseNumber(v, 'hz'); draw(); });
+    scope.sub(b.q.path, (v) => { state[i].q = parseFloat(v); draw(); });
+    scope.sub(b.slope.path, (v) => { state[i].slope = parseFloat(v); draw(); });
+    scope.sub(b.gain.path, (v) => { state[i].gain = parseNumber(v, 'db'); draw(); });
+  });
+  if (enabledPath) scope.sub(enabledPath, (v) => { enabled = /^on$/i.test(v); draw(); });
+
+  function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
+  function paint() {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    grid(ctx, w, hh, range, (d) => yOf(d, hh));
+    // individual bands
+    state.forEach((b, i) => {
+      if (!Number.isFinite(b.freq) || Math.abs(b.gain) < 0.05) return;
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 2) { const y = yOf(bandDb(b, fOf(x, w)), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      ctx.strokeStyle = i === selected ? css('--accent-dim') : css('--band-line');
+      ctx.lineWidth = 1; ctx.stroke();
+    });
+    // sum
+    ctx.beginPath();
+    for (let x = 0; x <= w; x += 1.5) {
+      const f = fOf(x, w);
+      const db = state.reduce((s, b) => s + bandDb(b, f), 0);
+      const y = yOf(Math.max(-range, Math.min(range, db)), hh);
+      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.strokeStyle = enabled ? css('--curve') : css('--muted');
+    ctx.lineWidth = 2.25; ctx.stroke();
+    // handles
+    ctx.font = '700 11px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    state.forEach((b, i) => {
+      if (!Number.isFinite(b.freq)) return;
+      const x = xOf(b.freq, w); const y = yOf(Math.max(-range, Math.min(range, b.gain)), hh);
+      ctx.beginPath(); ctx.arc(x, y, i === selected ? 11 : 9, 0, Math.PI * 2);
+      ctx.fillStyle = i === selected ? css('--accent') : css('--handle');
+      ctx.fill();
+      ctx.fillStyle = i === selected ? css('--on-accent') : css('--text');
+      ctx.fillText(String(i + 1), x, y + 0.5);
+    });
+    ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+  }
+
+  const hit = (e) => {
+    const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top;
+    let best = -1; let bd = 28 * 28;
+    state.forEach((b, i) => {
+      if (!Number.isFinite(b.freq)) return;
+      const dx = xOf(b.freq, r.width) - x; const dy = yOf(Math.max(-range, Math.min(range, b.gain)), r.height) - y;
+      if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = i; }
+    });
+    return best;
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    const i = hit(e);
+    if (i < 0) return;
+    selected = i; onSelect?.(i); draw();
+    drag = { i, id: e.pointerId }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const r = canvas.getBoundingClientRect();
+    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left, r.width)));
+    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top)) / (r.height / 2 - 10)) * range));
+    const b = state[drag.i]; const band = bands[drag.i];
+    const fr = f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
+    const gr = Math.round(g * 2) / 2;
+    if (fr !== b.freq) { b.freq = fr; scope.client.set(band.freq.path, formatForDevice(fr, 'hz')); }
+    if (gr !== b.gain) { b.gain = gr; scope.client.set(band.gain.path, formatForDevice(gr, 'db')); }
+    draw();
+  });
+  const end = () => { drag = null; };
+  canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('wheel', (e) => {
+    const i = hit(e); if (i < 0) return;
+    e.preventDefault();
+    const b = state[i]; const band = bands[i];
+    if (b.type === 'Bell') {
+      const q = Math.min(16, Math.max(0.1, +(b.q * (e.deltaY < 0 ? 1.1 : 1 / 1.1)).toFixed(1)));
+      b.q = q; scope.client.set(band.q.path, formatForDevice(q, 'q'));
+    }
+    draw();
+  }, { passive: false });
+  const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  canvas.select = (i) => { selected = i; draw(); };
+  canvas.describe = (i) => `${state[i].type} ${formatDisplay(state[i].freq, 'hz')} ${formatDisplay(state[i].gain, 'db')}`;
+  return canvas;
+}
+
+/** Crossover magnitude per output band. bandsState: [{name, hpType, hpFreq, lpType, lpFreq, gain}] */
+export function crossoverGraph() {
+  const canvas = h('canvas', { class: 'graph', 'aria-label': 'Crossover response' });
+  const colors = ['--band-high', '--band-mid', '--band-low'];
+  canvas.update = (bands) => {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    const top = 6; const bottom = -42;
+    const yOf = (db) => ((top - db) / (top - bottom)) * hh;
+    ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4); }
+    for (const d of [0, -12, -24, -36]) { const y = Math.round(yOf(d)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 4, y - 3); }
+    bands.forEach((b, i) => {
+      if (!b) return;
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 2) {
+        const f = fOf(x, w);
+        const db = (Number.isFinite(b.gain) ? b.gain : 0) + filt(b.hpType, b.hpFreq, f, true) + filt(b.lpType, b.lpFreq, f, false);
+        const y = yOf(Math.max(bottom - 5, Math.min(top, db)));
+        x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.strokeStyle = css(colors[i] || '--curve'); ctx.lineWidth = 2.25; ctx.stroke();
+    });
+  };
+  return canvas;
+}
+
+function filt(type, fc, f, high) {
+  if (!Number.isFinite(fc) || !type) return 0;
+  const m = String(type).match(/(LR|BW)\s*(\d+)/);
+  if (!m) return 0;
+  const k = parseInt(m[2], 10) / 6; // filter order
+  const r = high ? fc / f : f / fc;
+  const mag = m[1] === 'LR' ? 1 / (1 + r ** k) : 1 / Math.sqrt(1 + r ** (2 * k));
+  return 20 * Math.log10(Math.max(1e-6, mag));
+}
+
+/** RTA bars from a space-separated list of 31 dB values. */
+export function rtaGraph() {
+  const canvas = h('canvas', { class: 'graph rta', 'aria-label': 'Real-time analyser, 31 bands' });
+  const peaks = new Array(31).fill(-90);
+  canvas.update = (values) => {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    const lo = -90; const hi = 0;
+    const bw = w / 31;
+    ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
+    for (let d = -80; d <= 0; d += 20) { const y = Math.round(((hi - d) / (hi - lo)) * hh) + 0.5; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 3, y - 3); }
+    values.forEach((v, i) => {
+      const db = Math.max(lo, Math.min(hi, v));
+      const y = ((hi - db) / (hi - lo)) * hh;
+      peaks[i] = Math.max(db, peaks[i] - 0.6);
+      ctx.fillStyle = css('--rta');
+      ctx.fillRect(i * bw + 2, y, bw - 4, hh - y);
+      ctx.fillStyle = css('--accent');
+      ctx.fillRect(i * bw + 2, ((hi - peaks[i]) / (hi - lo)) * hh, bw - 4, 2);
+    });
+  };
+  return canvas;
+}

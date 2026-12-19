@@ -1,0 +1,103 @@
+# openPA2
+
+An open, modern control app for the **dbx DriveRack PA2** loudspeaker processor. It runs in a
+browser on your laptop and as an Android app, from one shared interface.
+
+![openPA2 on a laptop](docs/screenshot-desktop.png)
+
+- **Web app:** https://grimelda.github.io/openPA2/ (try it without hardware: https://grimelda.github.io/openPA2/?demo)
+- **Laptop:** run the small bridge, then open `http://localhost:19280`, or the hosted page above.
+- **Android:** install the APK from Releases (Android 7.0 or newer).
+- **No PA2 to hand?** Open the web app with `?demo` for a simulated unit.
+
+## What it controls
+
+The whole signal chain, shown as a strip you tap into: inputs → graphic EQ → AutoEQ → AFS →
+subharmonic synth → compressor → input delay → crossover → per-output PEQ, limiter and alignment delay.
+Plus live input and output meters with output mutes, the RTA and signal generator, and the 75 presets.
+
+| | |
+|---|---|
+| Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves |
+| AutoEQ and output PEQs | 8 bands each, drawn as a response curve you drag directly |
+| Crossover | 2- or 3-way, mono sub, filter types, Out, gain and polarity, with a response plot |
+| AFS | mode, content, fixed filters, live lift, clear |
+| Dynamics, delays, sub synth | all parameters |
+| Presets | recall, store, names |
+| Log | every command sent and received, plus a raw command line for testing |
+
+The original app's setup **wizard** and **AutoEQ / AFS measurement runs** aren't included yet; run those
+from the PA2's front panel. Their results show up here and can be edited.
+
+## Stability fixes over the official app
+
+The official app (1.1.4) is known to drop connections, freeze on preset backups and fight you
+while you move a fader. This rewrite changes the connection handling:
+
+1. **Reconnects by itself.** If Wi-Fi blips or the unit reboots, the app retries with back-off, logs back in and restores every subscription. Changes you make meanwhile are held and sent when it's back.
+2. **Detects dead links.** A 5-second keepalive (as the original) plus a 12-second silence limit catches half-open sockets after Wi-Fi roaming, instead of showing stale values.
+3. **Stays on Wi-Fi (Android).** Sockets are bound to the Wi-Fi network, so a PA2 router without internet no longer makes Android route the traffic over mobile data.
+4. **No flooding.** Fast fader moves are coalesced so only the newest value per parameter is sent, at a paced rate.
+5. **No fader fighting.** Echoes from the unit are ignored for a moment while you move a control, then the stored value is read back.
+6. **No UI freezes.** All network I/O is off the UI thread; meter traffic is batched per frame on Android.
+7. **Keeps the screen on** while connected (Android), and re-checks the link as soon as the app comes back to the foreground.
+8. **Clear errors.** A wrong password is reported once instead of looping; an unreachable unit says so.
+
+## Using it on a laptop
+
+Browsers can't open the PA2's TCP port themselves, so a tiny bridge (Node.js 18+, no dependencies) relays it:
+
+```sh
+node bridge/pa2-bridge.mjs          # then open http://localhost:19280
+node bridge/pa2-bridge.mjs --lan    # also reachable from tablets/phones on the same network
+```
+
+Click **Search network**, pick your PA2, and connect. The default password is `administrator`.
+
+The hosted page at https://grimelda.github.io/openPA2/ works too, as long as the bridge is running on the
+same computer; it works offline once loaded. If you host `web/` somewhere else, start the bridge with
+`--allow-origin https://your.host` so that page may use it.
+
+## Android
+
+Install `openpa2-<version>.apk` from Releases. It is the same web interface in a WebView, with
+native sockets underneath. See [ANDROID.md](ANDROID.md) for building it yourself, with or without the Android SDK.
+
+## Development
+
+```sh
+npm run sim       # simulated PA2 on TCP/UDP 19272 (add --drop-every 30 to test reconnects)
+npm start         # bridge + web app on :19280
+npm test          # end-to-end client test against the simulator
+npm run apk       # build the APK without the Android SDK
+```
+
+| Path | |
+|---|---|
+| `web/` | the app: plain ES modules, no build step |
+| `web/js/codec.js` | line protocol: tokenising, paths, value formats |
+| `web/js/catalog.js` | every processing object and parameter, with ranges |
+| `web/js/client.js` | session: login, subscriptions, write coalescing, keepalive, reconnect |
+| `web/js/transports.js` | WebSocket bridge, Android native, in-browser demo |
+| `bridge/` | Node bridge: static server + WebSocket ↔ TCP + UDP discovery |
+| `sim/` | simulated PA2 |
+| `android/` | WebView shell and native socket layer (Gradle project) |
+| `tools/` | SDK-free APK build and v2 signer |
+| [PROTOCOL.md](PROTOCOL.md) | the protocol, with what's confirmed and what isn't |
+
+## How this was made
+
+The protocol was recovered from the official Android app (DriveRack PA2 Control 1.1.4) using the REA
+reverse-engineering toolkit's apktool and Ghidra workflow, and cross-checked against the
+MIT-licensed [`dbxdriverack`](https://pypi.org/project/dbxdriverack/) library. No code, artwork or
+assets from the official app are included; the interface is new. A few details, mostly preset
+recall arguments and 2-way crossover band mapping, are marked unconfirmed in PROTOCOL.md until
+tested on hardware.
+
+## Legal
+
+dbx and DriveRack are trademarks of Harman International Industries. This project is not affiliated
+with or endorsed by Harman or dbx. Reverse engineering was done for interoperability. Use at your own
+risk: this software sends commands to a processor that drives loudspeakers; keep levels safe while testing.
+
+Licensed under the MIT License. Fonts: Barlow and Barlow Condensed, SIL Open Font License (`web/fonts/OFL.txt`).

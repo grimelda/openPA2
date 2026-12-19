@@ -1,0 +1,15 @@
+{
+  "name": "openpa2",
+  "version": "0.1.0",
+  "description": "Open control app for the dbx DriveRack PA2: browser + Android",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node bridge/pa2-bridge.mjs",
+    "start:lan": "node bridge/pa2-bridge.mjs --lan",
+    "sim": "node sim/pa2-sim.mjs",
+    "test": "node test/client.test.mjs",
+    "apk": "bash tools/build-apk.sh"
+  }
+}

@@ -1,0 +1,70 @@
+// End-to-end: PA2Client over real TCP to the simulator, including a forced drop + reconnect.
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { PA2Client } from '../web/js/client.js';
+import { MODULES, DEVICE } from '../web/js/catalog.js';
+import { tokenize, parseLine, parseNumber } from '../web/js/codec.js';
+
+class TcpTransport extends EventTarget {
+  open(host, port) {
+    this.s = net.connect({ host, port });
+    let rest = '';
+    this.s.on('connect', () => this.dispatchEvent(new CustomEvent('open')));
+    this.s.on('data', (d) => { const p = (rest + d).split(/\r?\n/); rest = p.pop(); for (const l of p) if (l) this.dispatchEvent(new CustomEvent('line', { detail: l })); });
+    this.s.on('close', () => this.dispatchEvent(new CustomEvent('closed', { detail: 'closed' })));
+    this.s.on('error', () => {});
+  }
+  send(l) { this.s?.write(l + '\n'); }
+  close() { this.s?.destroy(); }
+}
+
+// codec unit checks
+assert.deepEqual(tokenize('subr "\\\\Preset\\StereoGEQ\\SV\\31.5 Hz" "-3.0dB"'), ['subr', '\\\\Preset\\StereoGEQ\\SV\\31.5 Hz', '-3.0dB']);
+assert.equal(parseNumber('1.25kHz', 'hz'), 1250);
+assert.equal(parseNumber('0.0050 s', 'ms'), 5);
+assert.equal(parseNumber('Inf:1', 'ratio'), Infinity);
+assert.equal(parseLine('connect logged in as administrator').ok, true);
+
+const PORT = 19372;
+const sim = spawn(process.execPath, ['sim/pa2-sim.mjs', '--port', String(PORT), '--drop-every', '3'], { stdio: 'ignore' });
+await new Promise((r) => setTimeout(r, 600));
+const c = new PA2Client(new TcpTransport());
+const states = [];
+c.addEventListener('state', (e) => states.push(e.detail));
+const wait = (fn, ms = 4000) => new Promise((res, rej) => { const t0 = Date.now(); const i = setInterval(() => { if (fn()) { clearInterval(i); res(); } else if (Date.now() - t0 > ms) { clearInterval(i); rej(new Error('timeout')); } }, 20); });
+try {
+  c.connect('127.0.0.1', 'administrator', PORT);
+  await wait(() => c.state === 'ready');
+  const thr = MODULES.comp.threshold.path;
+  c.subscribe(thr);
+  await wait(() => c.values.has(thr));
+  // burst of writes coalesces to the last value
+  for (let v = -1; v >= -30; v--) c.set(thr, `${v}.0`);
+  await new Promise((r) => setTimeout(r, 800));
+  await wait(() => c.values.get(thr) === '-30.0dB');
+  console.log('coalesced write ok:', c.values.get(thr));
+  // simulator drops us after 3 s; we must come back and resubscribe
+  await wait(() => states.includes('reconnecting'), 5000);
+  await wait(() => c.state === 'ready', 6000);
+  c.set(thr, '-12.0');
+  await wait(() => c.values.get(thr) === '-12.0dB', 3000);
+  console.log('reconnect + resubscribe ok; states:', states.join(' > '));
+  // a write made while disconnected is replayed after reconnecting
+  await wait(() => c.state === 'reconnecting', 5000);
+  c.set(thr, '-7.0');
+  await wait(() => c.state === 'ready', 6000);
+  await new Promise((r) => setTimeout(r, 900));
+  await wait(() => c.values.get(thr) === '-7.0dB', 3000);
+  console.log('offline write replayed ok');
+  // wrong password is reported, no retry loop
+  const c2 = new PA2Client(new TcpTransport());
+  let fail = false; c2.addEventListener('authfail', () => { fail = true; });
+  c2.connect('127.0.0.1', 'nope', PORT);
+  await wait(() => fail);
+  assert.equal(c2.state, 'failed');
+  console.log('bad password rejected ok');
+  c2.disconnect();
+  console.log('ALL TESTS PASSED');
+} finally { c.disconnect(); sim.kill(); }
+process.exit(0);
