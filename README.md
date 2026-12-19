@@ -3,6 +3,8 @@
 An open, modern control app for the **dbx DriveRack PA2** loudspeaker processor. It runs in a
 browser on your laptop and as an Android app, from one shared interface.
 
+If you appreciate this work and it saves you a gig- please consider supporting [via kofi](https://ko-fi.com/prokoda)! 
+
 ![openPA2 on a laptop](docs/screenshot-desktop.png)
 
 - **Web app:** https://grimelda.github.io/openPA2/ (try it without hardware: https://grimelda.github.io/openPA2/?demo)
