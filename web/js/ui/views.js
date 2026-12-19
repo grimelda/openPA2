@@ -4,18 +4,23 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
-import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit } from '../contours.js';
+import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
   ...body);
 
 // ---------- Graphic EQ ----------
-// Contour state per GEQ (stereo / left / right), kept across view switches for this session.
-// While a contour is on, every band is a position on the contour's scale (see contours.js), shown at the
-// current dry/wet and offset. A band you change by hand gets its own position (an override) until you
-// revert it or pick another contour; dry/wet and offset scale overrides exactly like the contour.
+// GEQ curve layers, per GEQ (stereo / left / right), kept across view switches for this session:
+//   1. Quick curve (blue): the PA2's quick curves, as a base.
+//   2. Contour (amber): a loudness contour on top, at the dry/wet and offset sliders. If quick curve +
+//      contour would pass −12 dB or the boost limit, the contour is shrunk just enough to fit (never clipped).
+//   3. Hand edits (pink): a band you change by hand keeps your edit until you revert it, or pick another
+//      quick curve or contour. With a contour on, edits are stored on the contour's scale, so the sliders
+//      scale them too.
+// The app writes the bands itself and sets the PA2's own Quick Curve to Manual, so the two never fight.
 const contourState = new Map();
+export const LAYER_COLORS = { quick: '#4fc3f7', contour: '#ffb547', manual: '#f28bd2' };
 
 // Boost limit shared by all GEQs: bands stay at or below +6 dB unless it is unlocked. Unlocking asks
 // first and locks again after 3 minutes without GEQ changes. Never persisted, so a reload locks it.
@@ -62,18 +67,33 @@ function boostButton(scope) {
   return btn;
 }
 
-function geqContour(scope, g, onChange) {
+function geqLayers(scope, g, onChange) {
   const key = g.enable.path;
-  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, offset: 0, overrides: new Map() });
+  if (!contourState.has(key)) contourState.set(key, { quick: null, id: 'none', invert: false, mix: 100, offset: 0, overrides: new Map() });
   const st = contourState.get(key);
-  const on = () => st.id !== 'none';
+  const cOn = () => st.id !== 'none';
+  const on = () => st.quick != null || cOn();
   const opts = (mix = st.mix / 100) => ({ top: boostTop(), offset: st.offset / 100, mix });
-  const shape = () => contourGains(st.id, st.invert, opts(1));
   const round = (v) => Math.round(v * 2) / 2;
-  // Each band's position: your override, else the contour's. Then shown at the current sliders.
-  const units = () => { const u = contourUnits(st.id, st.invert); return u && u.map((v, i) => (st.overrides.has(i) ? st.overrides.get(i) : v)); };
-  const targets = () => units()?.map((u) => round(unitToDb(u, opts()))) ?? null;
-  const overrideDb = (i) => round(unitToDb(st.overrides.get(i), opts()));
+  const quick = () => quickGains(st.quick);
+  // Contour layer in dB at the current sliders, hand edits included (they're positions on its scale).
+  const contourLayer = () => {
+    const u = contourUnits(st.id, st.invert); if (!u) return null;
+    return u.map((v, i) => unitToDb(st.overrides.has(i) ? st.overrides.get(i) : v, opts()));
+  };
+  // How far the contour layer can go on top of the quick curve without leaving −12 … top.
+  const fit = (q, c) => c.reduce((s, v, i) => {
+    if (v > 0 && q[i] + v > boostTop()) return Math.min(s, Math.max(0, (boostTop() - q[i]) / v));
+    if (v < 0 && q[i] + v < GEQ_FLOOR) return Math.min(s, Math.max(0, (GEQ_FLOOR - q[i]) / v));
+    return s;
+  }, 1);
+  const targets = () => {
+    if (!on()) return null;
+    const q = quick(); const c = contourLayer();
+    if (c) { const k = fit(q, c); return q.map((v, i) => round(v + k * c[i])); }
+    // Quick curve only: hand edits are plain dB values.
+    return q.map((v, i) => Math.max(GEQ_FLOOR, Math.min(boostTop(), st.overrides.has(i) ? st.overrides.get(i) : v)));
+  };
   let applying = false; let raf = 0; let rampT = 0;
   // Send the targets. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
   const apply = () => {
@@ -93,66 +113,81 @@ function geqContour(scope, g, onChange) {
     refresh();
   };
   const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(apply); onChange(); };
-  // Any band you change by hand (fader, drawing, Flatten) while a contour is on becomes an override.
+  // A band you change by hand while a layer is on becomes a hand edit.
   g.bands.forEach((b, i) => scope.sub(b.path, (v, local) => {
     if (applying || !local || !on()) return;
-    const db = parseNumber(v, 'db');
-    if (Number.isFinite(db)) { st.overrides.set(i, dbToUnit(db, opts())); refresh(); }
+    const db = parseNumber(v, 'db'); if (!Number.isFinite(db)) return;
+    st.overrides.set(i, cOn() ? dbToUnit(db - quick()[i], opts()) : db);
+    refresh();
   }));
-  scope.on(boost, 'change', () => {
-    if (!on()) return;
-    schedule();
-  });
+  scope.on(boost, 'change', () => { if (on()) schedule(); });
 
+  const pickNew = (fn) => { fn(); st.overrides.clear(); if (on()) schedule(); else refresh(); };
+  // 1. Quick curve
+  const qSel = h('select', { 'aria-label': 'Quick curve' },
+    h('option', { value: '' }, 'None'), ...QUICK_CURVES.map((q) => h('option', { value: q.id }, q.label)));
+  qSel.value = st.quick ?? '';
+  qSel.addEventListener('change', () => pickNew(() => {
+    st.quick = qSel.value || null;
+    // Keep the PA2's own quick curve out of the way: the app sets the bands.
+    if (st.quick) scope.client.set(g.curve.path, 'Manual');
+  }));
+  // 2. Contour
   const sel = h('select', { 'aria-label': 'Loudness contour' },
     ...CONTOURS.map((c) => h('option', { value: c.id, selected: c.id === st.id }, c.label)));
-  const note = h('span', { class: 'hint contour-note' });
+  sel.addEventListener('change', () => pickNew(() => { st.id = sel.value; }));
   const invBtn = h('button', { type: 'button', class: 'toggle' }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }, 'Invert'));
+  invBtn.addEventListener('click', () => { if (!cOn()) return; st.invert = !st.invert; schedule(); });
   const mix = fader(scope, { path: `local:geq-mix:${key}`, label: 'Dry / wet', unit: '%', min: 0, max: 100, step: 1 }, {
-    compact: true,
-    format: (v) => `${Math.round(v)}% wet`,
-    sender: (v) => { st.mix = v; mix.setValue(v); if (on()) schedule(); },
+    compact: true, format: (v) => `${Math.round(v)}% wet`,
+    sender: (v) => { st.mix = v; mix.setValue(v); if (cOn()) schedule(); },
   });
   mix.setValue(st.mix);
   const off = fader(scope, { path: `local:geq-offset:${key}`, label: 'Offset', unit: '%', min: -100, max: 100, step: 1, center: 0 }, {
-    compact: true,
-    format: (v) => (Math.round(v) === 0 ? 'centre' : `${Math.abs(Math.round(v))}% ${v > 0 ? 'up' : 'down'}`),
-    sender: (v) => { st.offset = v; off.setValue(v); if (on()) schedule(); },
+    compact: true, format: (v) => (Math.round(v) === 0 ? 'centre' : `${Math.abs(Math.round(v))}% ${v > 0 ? 'up' : 'down'}`),
+    sender: (v) => { st.offset = v; off.setValue(v); if (cOn()) schedule(); },
   });
   off.setValue(st.offset);
-  // Overrides: one chip per hand-edited band (tap to revert it), plus Revert all.
+  const note = h('span', { class: 'hint contour-note' });
+  // 3. Hand edits: one chip per band (tap to revert it), plus Revert all.
   const chips = h('div', { class: 'override-chips' });
-  const revertAll = h('button', { class: 'btn ghost', type: 'button', onclick: () => { st.overrides.clear(); schedule(); } }, 'Revert all');
-  const overrideRow = h('div', { class: 'row wrap override-row' }, h('span', { class: 'field-label' }, 'Changed by hand'), chips, revertAll);
+  const revertAll = h('button', { class: 'btn ghost small', type: 'button', onclick: () => { st.overrides.clear(); schedule(); } }, 'Revert all');
+  const overrideRow = h('div', { class: 'row wrap override-row layer', style: { '--layer': LAYER_COLORS.manual } }, h('span', { class: 'layer-name' }, 'Hand edits'), chips, revertAll);
   function refresh() {
     const c = CONTOURS.find((x) => x.id === st.id);
-    invBtn.disabled = !on(); mix.classList.toggle('disabled', !on()); off.classList.toggle('disabled', !on());
+    invBtn.disabled = !cOn(); mix.classList.toggle('disabled', !cOn()); off.classList.toggle('disabled', !cOn());
     invBtn.setAttribute('aria-pressed', String(st.invert)); invBtn.classList.toggle('on', st.invert);
-    note.textContent = on()
+    note.textContent = cOn()
       ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Runs from ${GEQ_FLOOR} to +${boostTop()} dB at 100% wet${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
-      : 'Pick a contour to set the bands to it.';
-    const list = [...st.overrides.entries()].sort((x, y) => x[0] - y[0]);
-    chips.replaceChildren(...list.map(([i]) => { const db = overrideDb(i); return h('button', {
-      type: 'button', class: 'chip', title: `Back to the contour at ${GEQ_BANDS[i]}`,
-      onclick: () => { st.overrides.delete(i); schedule(); },
-    }, `${GEQ_BANDS[i]} ${db > 0 ? '+' : ''}${db.toFixed(1)} ×`); }));
-    overrideRow.hidden = !on() || !list.length;
+      : '';
+    const t = targets();
+    const list = [...st.overrides.keys()].sort((x, y) => x - y);
+    chips.replaceChildren(...list.map((i) => {
+      const db = t ? t[i] : 0;
+      return h('button', { type: 'button', class: 'chip', title: `Undo the hand edit at ${GEQ_BANDS[i]}`, onclick: () => { st.overrides.delete(i); schedule(); } },
+        `${GEQ_BANDS[i]} ${db > 0 ? '+' : ''}${db.toFixed(1)} ×`);
+    }));
+    overrideRow.hidden = !list.length;
     onChange();
   }
-  sel.addEventListener('change', () => {
-    st.id = sel.value;
-    st.overrides.clear(); // a new contour starts clean
-    if (on()) schedule(); else refresh(); // Off leaves the bands as they are
-  });
-  invBtn.addEventListener('click', () => { if (!on()) return; st.invert = !st.invert; schedule(); });
   scope.add(() => { cancelAnimationFrame(raf); clearTimeout(rampT); });
   const overlay = () => {
-    const c = shape(); if (!c) return null;
-    return { full: c, wet: c.map((v) => v * st.mix / 100), overrides: st.overrides };
+    if (!on()) return null;
+    const q = quick(); const c = contourGains(st.id, st.invert, opts(1));
+    return {
+      quick: st.quick ? q : null,
+      full: c && q.map((v, i) => v + c[i]),
+      wet: c && q.map((v, i) => v + c[i] * st.mix / 100),
+      overrides: st.overrides,
+      colors: LAYER_COLORS,
+    };
   };
+  const layer = (color, name, ...kids) => h('div', { class: 'layer', style: { '--layer': color } }, h('span', { class: 'layer-name' }, name), ...kids);
   const el = h('div', { class: 'geq-contour' },
-    h('div', { class: 'row wrap' }, h('label', { class: 'field-label' }, 'Contour'), sel, invBtn),
-    mix, off, note, overrideRow);
+    layer(LAYER_COLORS.quick, '1 · Quick curve', qSel),
+    h('div', { class: 'layer-stack', style: { '--layer': LAYER_COLORS.contour } },
+      layer(LAYER_COLORS.contour, '2 · Contour', sel, invBtn), mix, off, note),
+    overrideRow);
   queueMicrotask(refresh);
   return { el, overlay, active: on, overrides: () => (on() ? st.overrides : null) };
 }
@@ -164,7 +199,7 @@ export function geqView(scope, cfg) {
     const guard = { softMax: () => (boost.unlocked ? null : SAFE_BOOST), allowPast: askBoost, slew: 1, slewAbove: SAFE_BOOST };
     const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, guard, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
     let drawSurface = null; let contour = null;
-    contour = geqContour(scope, g, () => {
+    contour = geqLayers(scope, g, () => {
       drawSurface?.refresh();
       const ov = contour?.overrides();
       faders.forEach((f, i) => f.classList.toggle('overridden', !!ov?.has(i)));
@@ -173,7 +208,7 @@ export function geqView(scope, cfg) {
     // With a contour on, it re-fits itself to the new limit; otherwise bands above +6 are pulled down.
     scope.on(boost, 'change', () => { if (!contour.active()) enforceBoost(scope, g.bands); drawSurface.refresh(); });
     return h('div', { class: 'geq-block' },
-      h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), choice(scope, g.curve, { labels: { PerformanceVenue: 'Venue', MyBand: 'My band' }, select: true }), boostButton(scope)),
+      h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), boostButton(scope)),
       contour.el,
       // Drawing surface and faders share one scroll area, so each column lines up with its fader.
       h('div', { class: 'geq-scroll' },
@@ -462,7 +497,7 @@ export function xoverView(scope, cfg) {
 
   select(sel);
   return h('section', { class: 'editor xover', 'data-locked': 'true' },
-    h('header', { class: 'ed-head' }, h('h2', {}, 'Crossover'), format, h('div', { class: 'ed-tools' }, safe.lockButton, safe.muteAllButton)),
+    h('header', { class: 'ed-head' }, h('h2', {}, 'Crossover'), format, h('div', { class: 'ed-tools' }, safe.lockButton)),
     safe.statusLine,
     h('div', { class: 'xo-sticky' }, graph, h('div', { class: 'xo-chips', role: 'tablist', 'aria-label': 'Band' }, chips)),
     panelEl,
@@ -521,8 +556,9 @@ export function metersRail(scope, cfg) {
     syncPanic();
   });
   return h('div', { class: 'rail', role: 'group', 'aria-label': 'Levels and output mutes' },
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins), panic),
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)));
+    // Outputs on the left, inputs and MUTE on the right, so MUTE is under the right thumb.
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)),
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins), panic));
 }
 
 // ---------- Presets ----------

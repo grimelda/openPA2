@@ -337,17 +337,20 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
       ctx.fillText(`boost limit +${top()} dB`, 8, yl - 4);
     }
     if (ov) {
-      // The full (100% wet) contour, dashed, and the curve at the current mix, both before the device's clamp.
-      const line = (vals, dash, alpha, width) => {
+      // Layers: the quick curve (blue, dotted), the full contour on top of it (amber, dashed) and the
+      // contour at the current dry/wet mix (amber, solid).
+      const line = (vals, dash, alpha, width, color) => {
         ctx.beginPath();
         vals.forEach((g, i) => { const x = (i + 0.5) * cw; const y = yOf(Math.max(lo, Math.min(range, g)), hh); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-        ctx.setLineDash(dash); ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = css('--accent'); ctx.stroke();
+        ctx.setLineDash(dash); ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke();
         ctx.setLineDash([]); ctx.globalAlpha = 1;
       };
-      line(ov.full, [5, 5], 0.55, 1.5);
-      line(ov.wet, [], 0.9, 1.5);
+      const col = ov.colors || {};
+      if (ov.quick) line(ov.quick, [2, 4], 0.95, 2, col.quick || css('--muted'));
+      if (ov.full) line(ov.full, [5, 5], 0.55, 1.5, col.contour || css('--accent'));
+      if (ov.wet) line(ov.wet, [], 0.9, 1.5, col.contour || css('--accent'));
     }
-    // Bands changed by hand while a contour is on: ringed in white.
+    // Hand-edited bands: ringed in the hand-edit colour.
     const marks = ov?.overrides;
     const y0 = yOf(0, hh);
     gains.forEach((g, i) => {
@@ -361,7 +364,7 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
     ctx.strokeStyle = css('--curve'); ctx.lineWidth = 2.25; ctx.stroke();
     gains.forEach((g, i) => { ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 3, 0, Math.PI * 2); ctx.fillStyle = css('--curve'); ctx.fill(); });
     if (marks?.size) {
-      ctx.strokeStyle = css('--text'); ctx.lineWidth = 2;
+      ctx.strokeStyle = ov.colors?.manual || css('--text'); ctx.lineWidth = 2;
       for (const i of marks.keys()) { const g = gains[i]; ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 6.5, 0, Math.PI * 2); ctx.stroke(); }
     }
     if (stroke.length > 1) {

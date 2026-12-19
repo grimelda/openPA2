@@ -329,7 +329,7 @@ select { width: auto; }
 .rail { display: flex; align-items: flex-end; gap: 10px; flex: none; margin-left: auto; }
 .rail-group { display: flex; flex-direction: column; gap: 3px; }
 .rail-title { font: 600 11px var(--cond); color: var(--muted); }
-.rail .mute-all { align-self: flex-start; }
+.rail .mute-all { align-self: flex-end; }
 .mt-row { display: flex; gap: 4px; }
 .mt-strip { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .meter { display: flex; flex-direction: column; align-items: center; gap: 2px; }
@@ -405,8 +405,16 @@ select { width: auto; }
 .toggle.boost-lock.unlocked .led { background: var(--red); box-shadow: 0 0 8px 1px rgba(255,93,93,.5); }
 .override-row { align-items: center; gap: 6px; }
 .override-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.override-chips .chip { font: 500 13px var(--cond); padding: 3px 9px; border-radius: 999px; border: 1px solid var(--text); background: transparent; color: var(--text); cursor: pointer; }
+.override-chips .chip { font: 500 13px var(--cond); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--layer); background: transparent; color: var(--layer); cursor: pointer; }
 .override-chips .chip:hover { background: var(--grid); }
-.geq .fader.overridden .fd-knob { outline: 2px solid var(--text); outline-offset: 1px; }
-.geq .fader.overridden .fd-val { color: var(--text); text-decoration: underline; }
+.geq .fader.overridden .fd-knob { outline: 2px solid #f28bd2; outline-offset: 1px; }
+.geq .fader.overridden .fd-val { color: #f28bd2; }
 .bb-sub .led { width: 7px; height: 7px; }
+
+/* GEQ curve layers: each row has a coloured stripe and name in its layer colour */
+.layer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.layer-name { font: 600 14px var(--cond); color: var(--layer); min-width: 7.5em; }
+.layer-stack, .geq-contour > .layer, .override-row { border-left: 3px solid var(--layer); padding-left: 10px; }
+.layer-stack { display: flex; flex-direction: column; gap: 8px; }
+.layer-stack > .layer { border-left: 0; padding-left: 0; }
+.geq-contour { gap: 12px; }

@@ -115,3 +115,24 @@ export function dbToUnit(db, { top = SAFE_BOOST, offset = 0, mix = 1 } = {}) {
 export function contourGains(id, invert = false, { top = SAFE_BOOST, offset = 0 } = {}) {
   return contourUnits(id, invert)?.map((u) => unitToDb(u, { top, offset })) ?? null;
 }
+
+// ---- GEQ quick curves ----
+// The PA2's Quick Curves as described in its manual (the exact factory shapes aren't published):
+//   My Band: low-end boost with a low-mid cut, high end slightly down.
+//   Speech: low end rolled off, mud cut, presence lift for intelligibility.
+//   Performance Venue: like My Band without the low-mid cut, with more cut at the very top.
+//   DJ: lows and highs up, mids down (the "smiley face").
+// Each is a sum of smooth bumps on a log-frequency (octave) scale: [centre Hz, gain dB, width in octaves].
+const bumps = (list) => (f) => list.reduce((acc, [fc, g, w]) => acc + g * Math.exp(-0.5 * (Math.log2(f / fc) / w) ** 2), 0);
+export const QUICK_CURVES = [
+  { id: 'Flat', label: 'Flat' },
+  { id: 'MyBand', label: 'My band', fn: (f) => bumps([[80, 3, 0.9], [315, -3, 0.7], [16000, -2, 0.8]])(f) },
+  { id: 'Speech', label: 'Speech', fn: (f) => bumps([[20, -9, 1.0], [63, -3, 0.7], [250, -2, 0.6], [3150, 3, 0.8], [16000, -1.5, 0.6]])(f) },
+  { id: 'PerformanceVenue', label: 'Venue', fn: (f) => bumps([[80, 3, 0.9], [12500, -2, 0.6], [20000, -4, 0.6]])(f) },
+  { id: 'DJ', label: 'DJ', fn: (f) => bumps([[50, 5, 1.1], [800, -2.5, 1.2], [12500, 4, 1.1]])(f) },
+];
+/** The quick curve's 31 gains in dB, rounded to the GEQ's 0.5 dB steps; Flat is all zeros. */
+export function quickGains(id) {
+  const q = QUICK_CURVES.find((x) => x.id === id);
+  return GEQ_HZ.map((f) => (q?.fn ? Math.round(q.fn(f) * 2) / 2 : 0));
+}

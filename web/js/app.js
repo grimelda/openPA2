@@ -183,7 +183,7 @@ function shell() {
           if (sameRow) {
             // Bands side by side under the chain: a bus along the gap with a drop into each.
             const xs = bands.map((x) => x.x);
-            d += `M${a.r},${ay}H${ex}V${gapY}H${Math.min(...xs)}`;
+            d += `M${a.r},${ay}H${ex}V${gapY}M${Math.min(ex, ...xs)},${gapY}H${Math.max(ex, ...xs)}`;
             for (const x of bands) d += `M${x.x},${gapY}V${x.t}`;
           } else {
             const bx = Math.max(2, bands[0].l - 8);
