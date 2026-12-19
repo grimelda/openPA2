@@ -7,6 +7,11 @@ on:
   pull_request:
     paths: ['android/**', 'web/**']
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a release with this version (e.g. 0.1.0); leave empty to only build'
+        required: false
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -32,15 +37,20 @@ jobs:
         run: gradle --no-daemon assembleRelease
       - name: Name the APK
         run: |
-          V="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/* ]] || V="$(git rev-parse --short HEAD)"
+          V="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/* ]] || V="${{ inputs.release }}"; [ -n "$V" ] || V="$(git rev-parse --short HEAD)"
           cp android/app/build/outputs/apk/release/*.apk "openpa2-$V.apk"
           ls -la openpa2-*.apk
           "$(ls -d $ANDROID_HOME/build-tools/* | tail -1)/apksigner" verify --print-certs openpa2-*.apk | grep -i sha-256
       - uses: actions/upload-artifact@v4
         with: { name: openpa2-apk, path: 'openpa2-*.apk' }
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with: { files: 'openpa2-*.apk', generate_release_notes: true }
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release != ''
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', inputs.release) }}
+          target_commitish: ${{ github.sha }}
+          name: openPA2 ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', inputs.release) }}
+          files: 'openpa2-*.apk'
+          generate_release_notes: true
 
   # Second builder that needs no Android SDK (tools/build-apk.sh); kept working so anyone can build without Android Studio.
   build-nosdk:

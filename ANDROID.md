@@ -24,7 +24,7 @@ deliberately public, like Android's own debug key: it only makes every build car
 so a newer APK installs over an older one. It proves nothing about who built the APK.
 For a release key, set `PA2_KEYSTORE`, `PA2_KEYSTORE_PASSWORD`, `PA2_KEY_ALIAS` and `PA2_KEY_PASSWORD`.
 The GitHub workflow `.github/workflows/android.yml` does this from repository secrets
-(`PA2_KEYSTORE_B64` holds the base64 keystore) and attaches the APK to a release when you push a `v*` tag.
+(`PA2_KEYSTORE_B64` holds the base64 keystore). Every push builds an APK artifact. To publish a release, push a `v*` tag, or run the *Android APK* workflow from the Actions tab and type a version (e.g. `0.2.0`); it creates the tag and the release with the APK attached.
 
 ## Build without the Android SDK
 
