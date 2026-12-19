@@ -80,7 +80,11 @@ export class DemoTransport extends BaseTransport {
     this.dev = new SimDevice({ name: 'Demo PA2' });
     this.dev.onChange = (path) => this.isOpen && this.out(this.dev.subrLinesFor(this.session, path));
   }
-  out(lines) { for (const l of lines) setTimeout(() => this.isOpen && this.emit('line', l), 4 + Math.random() * 10); }
+  // Deliver replies in order after a small network-like delay (TCP never reorders lines).
+  out(lines) {
+    if (!lines.length) return;
+    setTimeout(() => { for (const l of lines) if (this.isOpen) this.emit('line', l); }, 6);
+  }
   open() {
     this.session = newSession();
     this.isOpen = true;
