@@ -15,6 +15,14 @@ android {
     }
 
     signingConfigs {
+        // Not secret: a fixed public key so every CI build has the same signature and
+        // updates install over each other. Set the PA2_* variables to sign with your own key.
+        publicBuild {
+            storeFile rootProject.file('signing/ci-debug.keystore')
+            storePassword 'android'
+            keyAlias 'openpa2'
+            keyPassword 'android'
+        }
         release {
             // CI: provide a keystore through these environment variables (see ANDROID.md).
             def ks = System.getenv('PA2_KEYSTORE')
@@ -30,7 +38,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig System.getenv('PA2_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+            signingConfig System.getenv('PA2_KEYSTORE') ? signingConfigs.release : signingConfigs.publicBuild
         }
     }
 

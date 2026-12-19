@@ -52,7 +52,15 @@ export function fromNorm(p, n) {
 // ---------- Fader ----------
 // Pointer-driven fader (horizontal or vertical) with keyboard, wheel, fine-adjust (Shift / two fingers)
 // and double-click reset. Writes through the client, which coalesces bursts.
-export function fader(scope, p, { vertical = false, compact = false, label = p.label, onValue } = {}) {
+/**
+ * guard (optional), for parameters that can damage loudspeakers:
+ *   locked()          → true blocks all input (onLocked() is called to explain why)
+ *   softMin() / softMax() → protective limit; dragging stops there, typed values past it need confirmation
+ *   limitText(v)      → the confirmation question for going past the limit
+ *   maxJump           → an increase bigger than this (in display units) from a click/typed value needs confirmation
+ *   slew              → increases larger than this are ramped in steps of this size (≈80 ms apart)
+ */
+export function fader(scope, p, { vertical = false, compact = false, label = p.label, onValue, guard = null, sender = null, format = null } = {}) {
   const fill = h('div', { class: 'fd-fill' });
   const knob = h('div', { class: 'fd-knob' });
   const track = h('div', { class: 'fd-track' }, fill, knob);
@@ -70,7 +78,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     const a = Math.min(n, c); const b = Math.max(n, c);
     if (vertical) { fill.style.bottom = `${a * 100}%`; fill.style.height = `${(b - a) * 100}%`; knob.style.bottom = `${n * 100}%`; }
     else { fill.style.left = `${a * 100}%`; fill.style.width = `${(b - a) * 100}%`; knob.style.left = `${n * 100}%`; }
-    const text = outState ? 'Out' : formatDisplay(value, p.unit);
+    const text = outState ? 'Out' : format ? format(value) : formatDisplay(value, p.unit);
     const shown = compact && p.unit === 'db' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)}` : text;
     readout.textContent = shown;
     el.setAttribute('aria-valuenow', Number.isFinite(value) ? value : 0);
@@ -78,13 +86,44 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     el.classList.toggle('unknown', !outState && !Number.isFinite(value) && value !== Infinity);
   };
 
-  const commit = (v) => {
+  let allowPastLimit = false; let ramp = null;
+  // sender: for app-side controls (e.g. the crossover master) that aren't a single device parameter.
+  const send = sender || ((v) => scope.client.set(p.path, formatForDevice(v, p.unit)));
+  // jump = a discrete change (click on track, typed value, double-click, page keys), not a drag step.
+  const commit = (v, jump = false) => {
+    if (guard) {
+      if (guard.locked?.()) { guard.onLocked?.(); render(); return; }
+      const lo = guard.softMin?.(); const hi = guard.softMax?.();
+      const past = (lo != null && v < lo) || (hi != null && v > hi);
+      if (past && !allowPastLimit) {
+        // Drags stop at the protective limit (or where they started, if already past it).
+        if (!jump) { const cur = Number.isFinite(value) ? value : null; v = lo != null && v < lo ? Math.min(lo, cur ?? lo) : Math.max(hi, cur ?? hi); }
+        else if (confirm(guard.limitText ? guard.limitText(v) : `${formatDisplay(v, p.unit)} is outside the safe range. Set it anyway?`)) allowPastLimit = true;
+        else { render(); return; }
+      }
+      const from = Number.isFinite(value) ? value : null;
+      if (jump && guard.maxJump && from != null && v - from > guard.maxJump
+        && !confirm(`Raise ${label} by ${(v - from).toFixed(1)} dB in one step, to ${formatDisplay(v, p.unit)}?`)) { render(); return; }
+      clearInterval(ramp); ramp = null;
+      if (guard.slew && from != null && v - from > guard.slew) {
+        // Ramp increases so a mistake is audible before it reaches full level.
+        let cur = from;
+        value = v; outState = null; render(); onValue?.(v);
+        ramp = setInterval(() => {
+          cur = Math.min(v, cur + guard.slew);
+          send(cur);
+          if (cur >= v) { clearInterval(ramp); ramp = null; }
+        }, 80);
+        return;
+      }
+    }
     value = v; outState = null; render();
-    scope.client.set(p.path, formatForDevice(v, p.unit));
+    send(v);
     onValue?.(v);
   };
+  scope.add(() => clearInterval(ramp));
 
-  scope.sub(p.path, (raw) => {
+  if (!sender) scope.sub(p.path, (raw) => {
     if (dragging) return;
     if (/^out$/i.test(raw)) { outState = p.out || 'low'; value = NaN; } else { outState = null; value = parseNumber(raw, p.unit); }
     render(); onValue?.(value);
@@ -101,7 +140,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     const startNorm = Number.isFinite(value) ? toNorm(p, value) : posToNorm(e);
     // Relative drag (no jump on touch); Shift = 10x finer.
     start = { x: e.clientX, y: e.clientY, n: e.target === track || e.target === fill ? posToNorm(e) : startNorm };
-    if (e.target === track || e.target === fill) commit(fromNorm(p, start.n));
+    if (e.target === track || e.target === fill) commit(fromNorm(p, start.n), true);
     e.preventDefault();
   });
   el.addEventListener('pointermove', (e) => {
@@ -116,7 +155,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
   const end = () => { start = null; dragging = false; el.classList.remove('active'); };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
-  el.addEventListener('dblclick', () => commit(p.center ?? p.min));
+  el.addEventListener('dblclick', () => commit(p.center ?? p.min, true));
   el.addEventListener('keydown', (e) => {
     const big = e.shiftKey ? 10 : 1;
     const stepN = (p.log ? 0.01 : (p.step ?? (p.max - p.min) / 200) / (p.max - p.min)) * big;
@@ -128,7 +167,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     if (e.key === 'PageDown') next = n - 0.1;
     if (e.key === 'Home') next = 0;
     if (e.key === 'End') next = 1;
-    if (next !== null) { e.preventDefault(); commit(fromNorm(p, next)); }
+    if (next !== null) { e.preventDefault(); commit(fromNorm(p, next), ['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)); }
   });
   el.addEventListener('wheel', (e) => {
     if (!el.matches(':hover')) return;
@@ -139,15 +178,17 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
   // Tap the readout to type an exact value.
   readout.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (guard?.locked?.()) { guard.onLocked?.(); return; }
     const txt = prompt(`${label} (${formatDisplay(p.min, p.unit)} … ${formatDisplay(p.max, p.unit)})`, Number.isFinite(value) ? String(+value.toFixed(2)) : '');
     if (txt == null) return;
     let v = parseFloat(txt.replace(',', '.'));
     if (/k/i.test(txt)) v *= 1000;
-    if (Number.isFinite(v)) commit(Math.min(p.max, Math.max(p.min, v)));
+    if (Number.isFinite(v)) commit(Math.min(p.max, Math.max(p.min, v)), true);
   });
   readout.addEventListener('pointerdown', (e) => e.stopPropagation());
   render();
-  el.setOut = p.out ? (on) => { if (on) { outState = p.out; scope.client.set(p.path, 'Out'); render(); } else commit(p.out === 'low' ? p.min : p.max); } : null;
+  el.refresh = render;
+  el.setValue = (v) => { if (!dragging) { value = v; render(); } };
   return el;
 }
 
@@ -168,15 +209,16 @@ export function toggle(scope, p, { label = p.label, onText = 'On', offText = 'Of
 }
 
 // ---------- Segmented choice ----------
-export function choice(scope, p, { label = p.label, labels = {}, select = p.options.length > 4 } = {}) {
+export function choice(scope, p, { label = p.label, labels = {}, select = p.options.length > 4, guard = null } = {}) {
   let current = null;
+  const ok = (v) => !guard || guard(v, current);
   if (select) {
     const sel = h('select', { 'aria-label': label }, p.options.map((o) => h('option', { value: o }, labels[o] || o)));
     scope.sub(p.path, (v) => { current = v; if (!p.options.includes(v)) sel.append(h('option', { value: v }, v)); sel.value = v; });
-    sel.addEventListener('change', () => scope.client.set(p.path, sel.value));
+    sel.addEventListener('change', () => { if (ok(sel.value)) scope.client.set(p.path, sel.value); else sel.value = current; });
     return h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), sel);
   }
-  const btns = p.options.map((o) => h('button', { type: 'button', role: 'radio', 'aria-checked': 'false', onclick: () => { scope.client.set(p.path, o); set(o); } }, labels[o] || o));
+  const btns = p.options.map((o) => h('button', { type: 'button', role: 'radio', 'aria-checked': 'false', onclick: () => { if (!ok(o)) return; scope.client.set(p.path, o); set(o); } }, labels[o] || o));
   const set = (v) => { current = v; btns.forEach((b, i) => b.setAttribute('aria-checked', String(p.options[i] === v))); };
   scope.sub(p.path, set);
   return h('div', { class: 'field' }, h('span', { class: 'field-label' }, label), h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, btns));
@@ -215,4 +257,14 @@ export function meterBar(scope, p, label = p.label) {
     peak.style.bottom = `${pk * 100}%`;
   });
   return el;
+}
+
+/** Short non-blocking message at the bottom of the screen. */
+export function toast(msg, kind = '') {
+  let box = document.querySelector('.toasts');
+  if (!box) { box = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' }); document.body.append(box); }
+  if ([...box.children].some((c) => c.textContent === msg)) return;
+  const t = h('div', { class: `toast ${kind}` }, msg);
+  box.append(t);
+  setTimeout(() => t.remove(), 3200);
 }

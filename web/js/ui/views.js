@@ -1,8 +1,9 @@
 // Editor views, one per processing block.
 import { MODULES, BANDS, GEQ_BANDS } from '../catalog.js';
 import { parseNumber, formatForDevice } from '../codec.js';
-import { h, fader, toggle, choice, actionButton, meterBar } from './widgets.js';
-import { peqGraph, crossoverGraph, rtaGraph } from './graphs.js';
+import { h, fader, toggle, choice, actionButton, meterBar, toast } from './widgets.js';
+import { peqGraph, crossoverGraph, rtaGraph, geqDraw } from './graphs.js';
+import { xoverSafety } from '../safety.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
@@ -14,7 +15,10 @@ export function geqView(scope, cfg) {
     const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
     return h('div', { class: 'geq-block' },
       h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), choice(scope, g.curve, { labels: { PerformanceVenue: 'Venue', MyBand: 'My band' }, select: true })),
-      h('div', { class: 'geq', role: 'group', 'aria-label': `${name || 'Stereo'} graphic EQ, 31 bands` }, faders),
+      // Drawing surface and faders share one scroll area, so each column lines up with its fader.
+      h('div', { class: 'geq-scroll' },
+        geqDraw(scope, g.bands),
+        h('div', { class: 'geq', role: 'group', 'aria-label': `${name || 'Stereo'} graphic EQ, 31 bands` }, faders)),
       h('div', { class: 'row' }, h('button', {
         class: 'btn ghost', type: 'button',
         onclick: () => { if (confirm('Set all 31 bands to 0 dB?')) g.bands.forEach((b) => scope.client.set(b.path, '0.0')); },
@@ -24,7 +28,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, 'Drag a fader, or focus it and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB.'));
+    h('p', { class: 'hint' }, 'Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB.'));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
@@ -115,7 +119,10 @@ export function inDelayView(scope) {
 }
 
 // ---------- Crossover ----------
+// This is where drivers get damaged, so every control goes through xoverSafety (see safety.js):
+// locked until unlocked, protective frequency floors, gain ceilings, ramped increases, revert and panic mute.
 export function xoverView(scope, cfg) {
+  const safe = xoverSafety(scope, cfg);
   const graph = crossoverGraph();
   const names = cfg.outputs;
   const state = names.map(() => ({}));
@@ -131,15 +138,27 @@ export function xoverView(scope, cfg) {
         redraw();
       });
     }
-    const outBtn = (p, which) => h('button', { class: 'btn ghost small', type: 'button', title: `Turn the ${which} filter off`, onclick: () => scope.client.set(p.path, 'Out') }, `${which} out`);
+    const outBtn = (p, which) => h('button', {
+      class: 'btn ghost small', type: 'button', title: `Turn the ${which} filter off`,
+      onclick: () => { if (safe.allowOut(band, which)) scope.client.set(p.path, 'Out'); },
+    }, `${which} out`);
     return h('div', { class: `xo-col band-${band.toLowerCase()}` },
       h('h3', {}, cfg.monoSub && band === 'Low' ? 'Low (mono sub)' : band),
-      fader(scope, x.hpFreq, { label: 'High-pass' }), h('div', { class: 'row' }, choice(scope, x.hpType, { label: 'Type', select: true }), outBtn(x.hpFreq, 'HP')),
-      fader(scope, x.lpFreq, { label: 'Low-pass' }), h('div', { class: 'row' }, choice(scope, x.lpType, { label: 'Type', select: true }), outBtn(x.lpFreq, 'LP')),
-      fader(scope, x.gain), choice(scope, x.polarity));
+      fader(scope, x.hpFreq, { label: 'High-pass', guard: safe.hpGuard(band) }),
+      h('div', { class: 'row' }, choice(scope, x.hpType, { label: 'Type', select: true, guard: safe.typeGuard(band, 'HP') }), outBtn(x.hpFreq, 'HP')),
+      fader(scope, x.lpFreq, { label: 'Low-pass', guard: safe.plainGuard() }),
+      h('div', { class: 'row' }, choice(scope, x.lpType, { label: 'Type', select: true, guard: safe.typeGuard(band, 'LP') }), outBtn(x.lpFreq, 'LP')),
+      fader(scope, x.gain, { guard: safe.gainGuard(band), onValue: (v) => safe.noteBandGain(band, v) }),
+      choice(scope, x.polarity, { guard: safe.typeGuard(band, 'polarity') }));
   });
   const ro = new ResizeObserver(redraw); ro.observe(graph); scope.add(() => ro.disconnect());
-  return panel(`Crossover · ${names.length}-way`, null, graph, h('div', { class: 'xo-grid' }, cols));
+  return h('section', { class: 'editor xover', 'data-locked': 'true' },
+    h('header', { class: 'ed-head' }, h('h2', {}, `Crossover · ${names.length}-way`), h('div', { class: 'ed-tools' }, safe.lockButton, safe.muteAllButton)),
+    safe.statusLine,
+    h('div', { class: 'master' }, safe.masterFader, h('p', { class: 'hint' }, 'Moves every output band together, keeping their balance. All the way down mutes the outputs.')),
+    graph,
+    h('div', { class: 'xo-grid' }, cols),
+    safe.limitsPanel);
 }
 
 // ---------- RTA + generator ----------
@@ -169,9 +188,12 @@ export function metersRail(scope, cfg) {
       outs.push(h('div', { class: 'mt-strip' }, m, mute));
     });
   });
+  const all = cfg.outputs.flatMap((b) => [MODULES.outputs[b].muteL.path, MODULES.outputs[b].muteR.path]);
+  const panic = h('button', { class: 'btn danger small', type: 'button', title: 'Mute every output now',
+    onclick: () => { for (const p of all) scope.client.set(p, 'On'); toast('All outputs muted.'); } }, 'Mute all');
   return h('div', { class: 'rail' },
     h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins)),
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)));
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs), panic));
 }
 
 // ---------- Presets ----------

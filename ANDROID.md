@@ -15,7 +15,13 @@ cd android
 gradle assembleRelease          # or open the folder in Android Studio
 ```
 
-The build copies `../web` into the APK. Without signing variables the release build uses the debug key.
+The build copies `../web` into the APK.
+
+### Signing
+
+By default both builders sign with `android/signing/ci-debug.keystore` (password `android`). It is
+deliberately public, like Android's own debug key: it only makes every build carry the same signature,
+so a newer APK installs over an older one. It proves nothing about who built the APK.
 For a release key, set `PA2_KEYSTORE`, `PA2_KEYSTORE_PASSWORD`, `PA2_KEY_ALIAS` and `PA2_KEY_PASSWORD`.
 The GitHub workflow `.github/workflows/android.yml` does this from repository secrets
 (`PA2_KEYSTORE_B64` holds the base64 keystore) and attaches the APK to a release when you push a `v*` tag.
@@ -31,6 +37,6 @@ Needs a JDK (17+), python3 with `cryptography`, curl and unzip. It downloads, on
 (set `APKTOOL_JAR` to use a local copy), then compiles, dexes, zip-aligns and signs with
 APK Signature Scheme v2 (`tools/sign_apk_v2.py`).
 
-A signing key is generated on first run in `tools/.cache/`. **Keep it**: Android only installs updates
-signed with the same key. To switch between a key from this script and one from Gradle, uninstall the app first.
-Use `PA2_KEY` / `PA2_CERT` to point at an existing PEM key and DER certificate.
+It signs with the same public build key as Gradle, so APKs from either builder update each other.
+Use `PA2_KEY` / `PA2_CERT` to sign with your own PEM key and DER certificate instead. Switching keys
+means uninstalling the app once.

@@ -2,6 +2,7 @@
 """Zip-align an APK and sign it with APK Signature Scheme v2 (no Android SDK needed).
 
     python3 tools/sign_apk_v2.py in.apk out.apk --key key.pem --cert cert.der
+    python3 tools/sign_apk_v2.py in.apk out.apk --keystore ks.p12 --storepass pw   # PKCS12 keystore (keytool's default)
     python3 tools/sign_apk_v2.py --genkey key.pem cert.der      # make a signing key once
 
 Implements https://source.android.com/docs/security/features/apksigning/v2 with
@@ -78,14 +79,23 @@ def digest(sections):
     return hashlib.sha256(b"\x5a" + struct.pack("<I", len(chunks)) + b"".join(chunks)).digest()
 
 
-def sign(src, dst, key_path, cert_path):
+def load_keystore(path, password):
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    key, cert, _ = pkcs12.load_key_and_certificates(open(path, "rb").read(), password.encode())
+    return key, cert.public_bytes(serialization.Encoding.DER)
+
+
+def sign(src, dst, key_path, cert_path, keystore=None):
     tmp = dst + ".aligned"
     align(src, tmp)
     apk = open(tmp, "rb").read()
     eocd, cd_off, cd_size = find_eocd(apk)
     entries, cd, eocd_b = apk[:cd_off], apk[cd_off:cd_off + cd_size], apk[eocd:]
-    key = serialization.load_pem_private_key(open(key_path, "rb").read(), None)
-    cert = open(cert_path, "rb").read()
+    if keystore:
+        key, cert = load_keystore(*keystore)
+    else:
+        key = serialization.load_pem_private_key(open(key_path, "rb").read(), None)
+        cert = open(cert_path, "rb").read()
     pub = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
     d = digest([entries, cd, eocd_b])  # EOCD still points at cd_off == where the block will start
@@ -110,6 +120,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a and a[0] == "--genkey":
         genkey(a[1], a[2])
+    elif len(a) == 6 and a[2] == "--keystore" and a[4] == "--storepass":
+        sign(a[0], a[1], None, None, keystore=(a[3], a[5]))
     elif len(a) == 6 and a[2] == "--key" and a[4] == "--cert":
         sign(a[0], a[1], a[3], a[5])
     else:

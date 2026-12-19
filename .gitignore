@@ -8,3 +8,4 @@ android/local.properties
 *.keystore
 *.jks
 *.pem
+!android/signing/ci-debug.keystore

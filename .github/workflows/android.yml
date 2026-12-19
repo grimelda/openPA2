@@ -1,34 +1,55 @@
 name: Android APK
 on:
   push:
+    branches: [main]
+    paths: ['android/**', 'web/**', '.github/workflows/android.yml']
     tags: ['v*']
+  pull_request:
+    paths: ['android/**', 'web/**']
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    env: { HAS_RELEASE_KEY: "${{ secrets.PA2_KEYSTORE_B64 != '' }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
-      - name: Decode signing key
-        if: ${{ env.KEYSTORE_B64 != '' }}
+      - name: Use release key if configured
+        if: env.HAS_RELEASE_KEY == 'true'
         env: { KEYSTORE_B64: '${{ secrets.PA2_KEYSTORE_B64 }}' }
-        run: echo "$KEYSTORE_B64" | base64 -d > $RUNNER_TEMP/release.jks && echo "PA2_KEYSTORE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV
-      - name: Build
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks" && echo "PA2_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build APK
         working-directory: android
         env:
           PA2_KEYSTORE_PASSWORD: ${{ secrets.PA2_KEYSTORE_PASSWORD }}
           PA2_KEY_ALIAS: ${{ secrets.PA2_KEY_ALIAS }}
           PA2_KEY_PASSWORD: ${{ secrets.PA2_KEY_PASSWORD }}
-        run: gradle assembleRelease
-      - run: cp android/app/build/outputs/apk/release/*.apk openpa2-${{ github.ref_name }}.apk
+        run: gradle --no-daemon assembleRelease
+      - name: Name the APK
+        run: |
+          V="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/* ]] || V="$(git rev-parse --short HEAD)"
+          cp android/app/build/outputs/apk/release/*.apk "openpa2-$V.apk"
+          ls -la openpa2-*.apk
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: '*.apk' }
+        with: { name: openpa2-apk, path: 'openpa2-*.apk' }
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
-        with: { files: '*.apk' }
+        with: { files: 'openpa2-*.apk', generate_release_notes: true }
+
+  # Second builder that needs no Android SDK (tools/build-apk.sh); kept working so anyone can build without Android Studio.
+  build-nosdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: pip install cryptography
+      - run: bash tools/build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: openpa2-apk-nosdk, path: 'dist/*.apk' }

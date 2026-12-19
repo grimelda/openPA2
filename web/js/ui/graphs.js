@@ -228,3 +228,74 @@ export function rtaGraph() {
   };
   return canvas;
 }
+
+/**
+ * Graphic EQ drawing surface, like the original app: drag a finger or the mouse across the
+ * spectrum and every band you pass is set to the height of your line. Bands between two
+ * pointer samples are interpolated, so fast strokes leave no gaps.
+ */
+export function geqDraw(scope, bands, { range = 12 } = {}) {
+  const canvas = h('canvas', { class: 'graph geq-draw', 'aria-label': 'Draw the graphic EQ curve: drag across the bands to set their gain' });
+  const n = bands.length;
+  const gains = new Array(n).fill(NaN);
+  const stroke = []; // points of the current stroke, for the trail
+  let raf = 0; let last = null; let drawing = false;
+  bands.forEach((b, i) => scope.sub(b.path, (v) => { gains[i] = parseNumber(v, 'db'); draw(); }));
+  const yOf = (db, hh) => hh / 2 - (db / range) * (hh / 2 - 8);
+  const dbOf = (y, hh) => Math.max(-range, Math.min(range, Math.round(((hh / 2 - y) / (hh / 2 - 8)) * range * 2) / 2));
+  function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
+  function paint() {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    const cw = w / n;
+    ctx.strokeStyle = css('--grid'); ctx.lineWidth = 1;
+    for (const d of [-12, -6, 0, 6, 12]) {
+      const y = Math.round(yOf(d, hh)) + 0.5;
+      ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid');
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    const y0 = yOf(0, hh);
+    gains.forEach((g, i) => {
+      if (!Number.isFinite(g)) return;
+      const y = yOf(g, hh);
+      ctx.fillStyle = css('--accent-dim');
+      ctx.fillRect(i * cw + cw * 0.3, Math.min(y, y0), cw * 0.4, Math.max(1, Math.abs(y - y0)));
+    });
+    ctx.beginPath();
+    gains.forEach((g, i) => { const x = (i + 0.5) * cw; const y = yOf(Number.isFinite(g) ? g : 0, hh); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.strokeStyle = css('--curve'); ctx.lineWidth = 2.25; ctx.stroke();
+    gains.forEach((g, i) => { ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 3, 0, Math.PI * 2); ctx.fillStyle = css('--curve'); ctx.fill(); });
+    if (stroke.length > 1) {
+      ctx.beginPath(); stroke.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.strokeStyle = css('--text'); ctx.globalAlpha = 0.35; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+  }
+  const setBand = (i, db) => {
+    if (i < 0 || i >= n || gains[i] === db) return;
+    gains[i] = db;
+    scope.client.set(bands[i].path, db.toFixed(1));
+  };
+  const apply = (e) => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left; const y = e.clientY - r.top;
+    const fi = Math.max(0, Math.min(n - 1, x / (r.width / n) - 0.5)); // fractional band index
+    const db = dbOf(y, r.height);
+    stroke.push([x, y]);
+    if (last) {
+      const [a, b] = last.fi <= fi ? [last, { fi, db }] : [{ fi, db }, last];
+      for (let i = Math.ceil(a.fi); i <= Math.floor(b.fi); i++) {
+        const t = b.fi === a.fi ? 1 : (i - a.fi) / (b.fi - a.fi);
+        setBand(i, Math.round((a.db + (b.db - a.db) * t) * 2) / 2);
+      }
+    }
+    setBand(Math.round(fi), db);
+    last = { fi, db };
+    draw();
+  };
+  canvas.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; drawing = true; last = null; stroke.length = 0; canvas.setPointerCapture(e.pointerId); apply(e); e.preventDefault(); });
+  canvas.addEventListener('pointermove', (e) => { if (drawing) apply(e); });
+  const end = () => { drawing = false; last = null; stroke.length = 0; draw(); };
+  canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
+  const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  return canvas;
+}

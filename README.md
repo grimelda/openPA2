@@ -18,9 +18,9 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 
 | | |
 |---|---|
-| Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves |
+| Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves; **draw a curve across the spectrum** in one stroke, faders for fine tuning |
 | AutoEQ and output PEQs | 8 bands each, drawn as a response curve you drag directly |
-| Crossover | 2- or 3-way, mono sub, filter types, Out, gain and polarity, with a response plot |
+| Crossover | 2- or 3-way, mono sub, filter types, Out, gain and polarity, with a response plot; master attenuator (+6 dB to −∞) and speaker protection |
 | AFS | mode, content, fixed filters, live lift, clear |
 | Dynamics, delays, sub synth | all parameters |
 | Presets | recall, store, names |
@@ -28,6 +28,22 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 
 The original app's setup **wizard** and **AutoEQ / AFS measurement runs** aren't included yet; run those
 from the PA2's front panel. Their results show up here and can be edited.
+
+## Speaker protection on the crossover
+
+The crossover decides what reaches each driver, so it's guarded:
+
+| Safeguard | What it does |
+|---|---|
+| Lock | Locked by default. Unlocking asks first, and it locks again after 3 minutes without changes. |
+| High-pass floors | The High band's high-pass stops at 800 Hz and the Mid band's at 60 Hz when dragged; going lower needs confirmation. Adjustable per PA2. |
+| Gain ceiling | Band gains stop at +6 dB when dragged (adjustable); higher needs confirmation. |
+| Ramped increases | Gain and master increases above 1 dB are stepped up 1 dB at a time, so a mistake is audible before it's at full level. Jumps over 6 dB ask first. |
+| Filter warnings | Turning a High or Mid high-pass *Out*, or picking a shallow high-pass slope there, asks first. |
+| Revert | Puts every crossover value back to how it was before unlocking. |
+| Mute all | One tap, on the crossover screen and next to the meters. |
+
+The **master attenuator** (+6 dB to −∞) moves all output bands together and keeps their balance. The PA2 has no master gain of its own, so the app does this by offsetting the band gains; at −∞ it mutes the outputs and unmutes them again when you bring it back up.
 
 ## Stability fixes over the official app
 

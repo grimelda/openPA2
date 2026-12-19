@@ -44,7 +44,11 @@ rm -f "$BUILD/apk/assets/web/sw.js"
 (cd "$BUILD/apk" && cp ../base.apk ../unsigned.apk && zip -qr ../unsigned.apk classes.dex assets)
 
 echo "› signing"
-KEY="${PA2_KEY:-$ROOT/tools/.cache/release-key.pem}"; CERT="${PA2_CERT:-$ROOT/tools/.cache/release-cert.der}"
-[ -f "$KEY" ] || python3 "$ROOT/tools/sign_apk_v2.py" --genkey "$KEY" "$CERT"
-python3 "$ROOT/tools/sign_apk_v2.py" "$BUILD/unsigned.apk" "$OUT/openpa2-$VERSION.apk" --key "$KEY" --cert "$CERT"
+if [ -n "${PA2_KEY:-}" ]; then
+  python3 "$ROOT/tools/sign_apk_v2.py" "$BUILD/unsigned.apk" "$OUT/openpa2-$VERSION.apk" --key "$PA2_KEY" --cert "$PA2_CERT"
+else
+  # Same public build key as the Gradle build, so APKs from either builder update each other.
+  python3 "$ROOT/tools/sign_apk_v2.py" "$BUILD/unsigned.apk" "$OUT/openpa2-$VERSION.apk" \
+    --keystore "$ROOT/android/signing/ci-debug.keystore" --storepass android
+fi
 echo "✓ $OUT/openpa2-$VERSION.apk"
