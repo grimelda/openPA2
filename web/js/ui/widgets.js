@@ -15,6 +15,38 @@ export function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
+// ---------- Arming ----------
+// Controls don't react to a passing swipe or scroll wheel. Touch: tap a control once to arm it (it lights
+// up), then drag. Mouse: click-drag works directly, and the wheel only adjusts the control you clicked
+// or focused. Arming ends when you tap elsewhere or after 6 s without input.
+let armedEl = null; let armTimer = 0;
+const ARM_IDLE_MS = 6000;
+export function arm(el) {
+  if (armedEl && armedEl !== el) armedEl.classList.remove('armed');
+  armedEl = el; el.classList.add('armed');
+  bumpArm();
+}
+export function disarm() { armedEl?.classList.remove('armed'); armedEl = null; clearTimeout(armTimer); }
+export function isArmed(el) { return armedEl === el; }
+export function bumpArm() { clearTimeout(armTimer); armTimer = setTimeout(disarm, ARM_IDLE_MS); }
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', (e) => { if (armedEl && !armedEl.contains(e.target)) disarm(); }, true);
+}
+/**
+ * Gate for a control's pointerdown: returns true when the press should edit. An unarmed touch/pen
+ * press returns false; if it ends as a tap (no scroll), the control is armed for the next press.
+ */
+export function armGate(el, e) {
+  if (e.pointerType === 'mouse') { arm(el); return true; }
+  if (isArmed(el)) { bumpArm(); return true; }
+  const x = e.clientX; const y = e.clientY;
+  const up = (u) => { cleanup(); if (Math.hypot(u.clientX - x, u.clientY - y) < 12) arm(el); };
+  const cancel = () => cleanup();
+  const cleanup = () => { el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', cancel); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', cancel);
+  return false;
+}
+
 /**
  * A view scope: collects subscriptions and listeners so that leaving a view releases them all.
  * Every control registers here; app.js disposes the scope on navigation.
@@ -79,7 +111,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     if (vertical) { fill.style.bottom = `${a * 100}%`; fill.style.height = `${(b - a) * 100}%`; knob.style.bottom = `${n * 100}%`; }
     else { fill.style.left = `${a * 100}%`; fill.style.width = `${(b - a) * 100}%`; knob.style.left = `${n * 100}%`; }
     const text = outState ? 'Out' : format ? format(value) : formatDisplay(value, p.unit);
-    const shown = compact && p.unit === 'db' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)}` : text;
+    const shown = compact && vertical && p.unit === 'db' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)}` : text;
     readout.textContent = shown;
     el.setAttribute('aria-valuenow', Number.isFinite(value) ? value : 0);
     el.setAttribute('aria-valuetext', text);
@@ -136,6 +168,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
   };
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (!armGate(el, e)) return; // first tap only arms, so a swipe past the fader can't move it
     el.setPointerCapture(e.pointerId); dragging = true; el.classList.add('active');
     const startNorm = Number.isFinite(value) ? toNorm(p, value) : posToNorm(e);
     // Relative drag (no jump on touch); Shift = 10x finer.
@@ -150,12 +183,14 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     const d = vertical ? (start.y - e.clientY) : (e.clientX - start.x);
     const fine = e.shiftKey ? 0.1 : 1;
     const v = fromNorm(p, start.n + (d / span) * fine);
+    bumpArm();
     if (v !== value) commit(v);
   });
   const end = () => { start = null; dragging = false; el.classList.remove('active'); };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
-  el.addEventListener('dblclick', () => commit(p.center ?? p.min, true));
+  el.addEventListener('dblclick', () => { if (isArmed(el)) commit(p.center ?? p.min, true); });
+  el.addEventListener('focus', () => arm(el));
   el.addEventListener('keydown', (e) => {
     const big = e.shiftKey ? 10 : 1;
     const stepN = (p.log ? 0.01 : (p.step ?? (p.max - p.min) / 200) / (p.max - p.min)) * big;
@@ -167,11 +202,11 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     if (e.key === 'PageDown') next = n - 0.1;
     if (e.key === 'Home') next = 0;
     if (e.key === 'End') next = 1;
-    if (next !== null) { e.preventDefault(); commit(fromNorm(p, next), ['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)); }
+    if (next !== null) { e.preventDefault(); bumpArm(); commit(fromNorm(p, next), ['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)); }
   });
   el.addEventListener('wheel', (e) => {
-    if (!el.matches(':hover')) return;
-    e.preventDefault();
+    if (!isArmed(el)) return; // scrolling the page over an unarmed fader leaves it alone
+    e.preventDefault(); bumpArm();
     const n = Number.isFinite(value) ? toNorm(p, value) : 0.5;
     commit(fromNorm(p, n - Math.sign(e.deltaY) * (e.shiftKey ? 0.002 : 0.01)));
   }, { passive: false });

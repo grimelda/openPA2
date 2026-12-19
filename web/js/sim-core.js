@@ -19,6 +19,7 @@ export class SimDevice {
     this.values.set(DEVICE.presetModified, 'Unchanged');
     this.values.set(DEVICE.currentPreset, '1');
     this.values.set(CROSSOVER_AT.numBands, '3');
+    this.values.set(DEVICE.outputFormat, 'Stereo 3-Way');
     this.values.set(CROSSOVER_AT.monoSub, '0');
     for (const p of allParams()) {
       this.params.set(p.path, p);

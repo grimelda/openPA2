@@ -1,8 +1,8 @@
 // Editor views, one per processing block.
-import { MODULES, BANDS, GEQ_BANDS } from '../catalog.js';
+import { MODULES, BANDS, GEQ_BANDS, DEVICE } from '../catalog.js';
 import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
-import { h, fader, toggle, choice, actionButton, meterBar, toast } from './widgets.js';
-import { peqGraph, crossoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
+import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
+import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
@@ -151,13 +151,15 @@ export function inDelayView(scope) {
 }
 
 // ---------- Crossover ----------
-// This is where drivers get damaged, so every control goes through xoverSafety (see safety.js):
-// locked until unlocked, protective frequency floors, gain ceilings, ramped increases, revert and panic mute.
+// The graph is the editor: drag a band's HP/LP handles sideways and its gain handle up and down.
+// Below it, one compact panel shows the selected band's exact values. On phones the graph and band
+// selector stay pinned while the panel scrolls.
 //
-// Bands are shown low → high. Neighbouring bands share a crossover point: a band's low-pass and the
-// next band's high-pass. Each such pair has a "follow" link (on by default): while linked, changing the
-// frequency or filter type of either one sets the other to match. Unlink a pair to set them separately.
+// Every write goes through xoverSafety (safety.js): locked until unlocked, protective high-pass floors,
+// gain ceiling, ramped increases, revert, panic mute. Neighbouring bands share a crossover point (a
+// band's low-pass and the next band's high-pass); each pair has a "follow" link, on by default.
 const LINKS_KEY = (client) => `pa2.xolinks.${client.host || 'unit'}`;
+const SEL_KEY = 'pa2.xosel';
 
 export function xoverView(scope, cfg) {
   const { client } = scope;
@@ -165,112 +167,147 @@ export function xoverView(scope, cfg) {
   const order = ['Low', 'Mid', 'High'].filter((b) => cfg.outputs.includes(b));
   const bands = order.map((name) => ({ name, x: MODULES.xover.band(cfg.xoBand(name)) }));
   const label = (b) => (cfg.monoSub && b === 'Low' ? 'Low (mono sub)' : b);
-
-  // One link per neighbouring pair, keyed "Low-Mid" / "Mid-High" (or "Low-High" for 2-way).
   let links = {};
   try { links = JSON.parse(localStorage.getItem(LINKS_KEY(client)) || '{}'); } catch { /* defaults */ }
   const pairKey = (i) => `${bands[i].name}-${bands[i + 1].name}`;
   const isLinked = (i) => links[pairKey(i)] !== false;
-  const linkBoxes = {}; // pairKey → checkboxes showing that link (one in each band)
+  let sel = 0;
+  try { sel = Math.min(bands.length - 1, Math.max(0, parseInt(sessionStorage.getItem(SEL_KEY), 10) || 0)); } catch { /* 0 */ }
 
-  const graph = crossoverGraph(scope);
-  const state = bands.map((b) => ({ name: b.name }));
-  const redraw = () => requestAnimationFrame(() => graph.update(state));
+  // Current numeric values per band (for guards), kept in sync with the unit.
+  const cur = bands.map(() => ({}));
+  const pairBelow = (i) => (i > 0 ? i - 1 : null); // shared with the band below: this band's high-pass
+  const pairAbove = (i) => (i < bands.length - 1 ? i : null); // shared with the band above: this band's low-pass
+  // A linked low-pass also moves the upper band's high-pass, so it gets that high-pass's protection.
+  const lpGuard = (i) => {
+    const pa = pairAbove(i);
+    if (pa == null) return safe.plainGuard();
+    const up = safe.hpGuard(bands[i + 1].name);
+    return { ...up, softMin: () => (isLinked(pa) ? up.softMin() : null) };
+  };
+  const freqGuard = (i, kind) => (kind === 'hp' ? safe.hpGuard(bands[i].name) : lpGuard(i));
+  const writeFreq = (i, kind, hz) => {
+    const f = formatForDevice(hz, 'hz');
+    const b = bands[i];
+    client.set(kind === 'hp' ? b.x.hpFreq.path : b.x.lpFreq.path, f);
+    const pair = kind === 'hp' ? pairBelow(i) : pairAbove(i);
+    if (pair != null && isLinked(pair)) client.set(kind === 'hp' ? bands[i - 1].x.lpFreq.path : bands[i + 1].x.hpFreq.path, f);
+  };
 
-  const cols = bands.map((b, i) => {
-    const s = state[i];
+  const graph = xoverGraph(scope, {
+    bands,
+    selected: () => sel,
+    onSelect: (i) => select(i),
+    onFreq: (i, kind, hz) => {
+      const v = safe.dragValue(freqGuard(i, kind), kind === 'hp' ? cur[i].hpFreq : cur[i].lpFreq, hz);
+      if (v != null) writeFreq(i, kind, v);
+    },
+    onGain: (i, db) => {
+      const v = safe.dragValue(safe.gainGuard(bands[i].name), cur[i].gain, db);
+      if (v == null) return;
+      client.set(bands[i].x.gain.path, formatForDevice(v, 'db'));
+      safe.noteBandGain(bands[i].name, v);
+    },
+  });
+
+  // Band selector chips with a one-line summary each.
+  const chips = bands.map((b, i) => {
+    const sum = h('span', { class: 'chip-sum' });
+    const chip = h('button', { type: 'button', role: 'tab', class: `xo-chip band-${b.name.toLowerCase()}`, onclick: () => select(i) },
+      h('span', { class: 'chip-name' }, label(b.name)), sum);
+    chip.sum = sum;
+    return chip;
+  });
+  const summary = (i) => {
+    const c = cur[i];
+    const f = (v) => (Number.isFinite(v) ? formatDisplay(v, 'hz').replace(' Hz', '').replace(' kHz', 'k') : 'Out');
+    chips[i].sum.textContent = `${f(c.hpFreq)}–${f(c.lpFreq)} · ${Number.isFinite(c.gain) ? formatDisplay(c.gain, 'db') : '—'}${c.polarity === 'Inverted' ? ' · inv' : ''}`;
+  };
+
+  bands.forEach((b, i) => {
     for (const [k, p] of Object.entries(b.x)) {
       scope.sub(p.path, (v) => {
-        if (k === 'hpFreq' || k === 'lpFreq') s[k] = /^out$/i.test(v) ? NaN : parseNumber(v, 'hz');
-        else if (k === 'gain') s.gain = parseNumber(v, 'db');
-        else s[k] = v;
-        redraw();
+        let n = v;
+        if (k === 'hpFreq' || k === 'lpFreq') n = /^out$/i.test(v) ? NaN : parseNumber(v, 'hz');
+        else if (k === 'gain') n = parseNumber(v, 'db');
+        cur[i][k] = n;
+        graph.setBand(i, k, n);
+        summary(i);
       });
     }
-    const below = i > 0 ? i - 1 : null; // pair index shared with the band below (this band's high-pass)
-    const above = i < bands.length - 1 ? i : null; // pair index shared with the band above (this band's low-pass)
-    const lowerOf = (k) => bands[k];
-    const upperOf = (k) => bands[k + 1];
+  });
 
-    // Frequency writes go to this filter and, when its pair is linked, to the partner filter too.
-    const freqSender = (own, partner, pair) => (v) => {
-      const f = formatForDevice(v, 'hz');
-      client.set(own, f);
-      if (pair != null && isLinked(pair)) client.set(partner, f);
-    };
-    // A linked low-pass moves the upper band's high-pass, so it gets that high-pass's protection too.
-    const hpGuard = safe.hpGuard(b.name);
-    const lpGuard = above == null ? safe.plainGuard() : (() => {
-      const up = safe.hpGuard(upperOf(above).name);
-      return { ...up, softMin: () => (isLinked(above) ? up.softMin() : null) };
-    })();
-    const typeGuardFor = (kind, pair) => {
-      const own = safe.typeGuard(b.name, kind);
-      if (kind !== 'LP' || pair == null) return own;
-      const up = safe.typeGuard(upperOf(pair).name, 'HP');
-      return (v, cur) => (isLinked(pair) ? up(v, cur) : own(v, cur));
-    };
-
-    const linkBox = (pair, partnerText) => {
-      const key = pairKey(pair);
-      const box = h('input', {
+  // ---- selected band panel (compact) ----
+  const panelEl = h('div', { class: 'xo-panel' });
+  let panelScope = null;
+  scope.add(() => panelScope?.dispose());
+  function select(i) {
+    sel = i;
+    try { sessionStorage.setItem(SEL_KEY, String(i)); } catch { /* ignore */ }
+    chips.forEach((c, j) => c.setAttribute('aria-selected', String(j === i)));
+    graph.redraw();
+    renderPanel();
+  }
+  function linkBox(pair, partnerText) {
+    const key = pairKey(pair);
+    return h('label', { class: 'check xo-link' },
+      h('input', {
         type: 'checkbox', checked: isLinked(pair),
         onchange: (e) => {
           links[key] = e.target.checked;
           try { localStorage.setItem(LINKS_KEY(client), JSON.stringify(links)); } catch { /* ignore */ }
-          for (const other of linkBoxes[key]) other.checked = e.target.checked;
           toast(e.target.checked ? `${key.replace('-', ' and ')} crossover point linked: the next change sets both.` : `${key.replace('-', ' and ')} filters unlinked.`);
         },
-      });
-      (linkBoxes[key] ||= []).push(box);
-      const diff = h('span', { class: 'xo-diff' });
-      const lo = lowerOf(pair); const up = upperOf(pair);
-      const vals = {};
-      const check = () => {
-        const differs = (vals.lp && vals.hp && vals.lp !== vals.hp) || (vals.lt && vals.ht && vals.lt !== vals.ht);
-        diff.textContent = differs && box.checked ? ' (currently different)' : '';
-      };
-      scope.sub(lo.x.lpFreq.path, (v) => { vals.lp = v; check(); });
-      scope.sub(up.x.hpFreq.path, (v) => { vals.hp = v; check(); });
-      scope.sub(lo.x.lpType.path, (v) => { vals.lt = v; check(); });
-      scope.sub(up.x.hpType.path, (v) => { vals.ht = v; check(); });
-      box.addEventListener('change', check);
-      return h('label', { class: 'check xo-link' }, box, ` Follow ${partnerText}`, diff);
-    };
-
+      }), ` Follow ${partnerText}`);
+  }
+  function renderPanel() {
+    panelScope?.dispose();
+    panelScope = new Scope(client);
+    const ps = panelScope;
+    const i = sel; const b = bands[i];
+    const pb = pairBelow(i); const pa = pairAbove(i);
     const outBtn = (p, which) => h('button', {
       class: 'btn ghost small', type: 'button', title: `Turn the ${which} filter off`,
       onclick: () => { if (safe.allowOut(b.name, which)) client.set(p.path, 'Out'); },
-    }, `${which} out`);
+    }, 'Out');
+    const typeGuardLP = (v, c) => (pa != null && isLinked(pa) ? safe.typeGuard(bands[i + 1].name, 'HP')(v, c) : safe.typeGuard(b.name, 'LP')(v, c));
+    const row = (name, kind) => {
+      const fp = kind === 'hp' ? b.x.hpFreq : b.x.lpFreq;
+      const tp = kind === 'hp' ? b.x.hpType : b.x.lpType;
+      const pair = kind === 'hp' ? pb : pa;
+      const partnerType = pair != null ? (kind === 'hp' ? bands[i - 1].x.lpType.path : bands[i + 1].x.hpType.path) : null;
+      return h('div', { class: 'xo-row' },
+        h('span', { class: 'xo-row-label' }, name),
+        fader(ps, fp, { label: `${b.name} ${name}`, compact: true, guard: freqGuard(i, kind), sender: (v) => writeFreq(i, kind, v) }),
+        h('div', { class: 'xo-tools' },
+          choice(ps, tp, { label: `${name} type`, select: true, guard: kind === 'hp' ? safe.typeGuard(b.name, 'HP') : typeGuardLP, also: () => (pair != null && isLinked(pair) ? [partnerType] : []) }),
+          outBtn(fp, kind === 'hp' ? 'HP' : 'LP'),
+          pair != null ? linkBox(pair, kind === 'hp' ? `${bands[i - 1].name} low-pass` : `${bands[i + 1].name} high-pass`) : null));
+    };
+    panelEl.className = `xo-panel band-${b.name.toLowerCase()}`;
+    panelEl.replaceChildren(
+      row('High-pass', 'hp'),
+      row('Low-pass', 'lp'),
+      h('div', { class: 'xo-row' },
+        h('span', { class: 'xo-row-label' }, 'Gain'),
+        fader(ps, b.x.gain, { label: `${b.name} gain`, compact: true, guard: safe.gainGuard(b.name), onValue: (v) => safe.noteBandGain(b.name, v) }),
+        h('div', { class: 'xo-tools' }, choice(ps, b.x.polarity, { label: 'Polarity', labels: { Normal: 'Normal', Inverted: 'Inverted' }, guard: safe.typeGuard(b.name, 'polarity') }))));
+  }
 
-    return h('div', { class: `xo-col band-${b.name.toLowerCase()}` },
-      h('h3', {}, label(b.name)),
-      fader(scope, b.x.hpFreq, {
-        label: 'High-pass', guard: hpGuard,
-        sender: freqSender(b.x.hpFreq.path, below != null ? lowerOf(below).x.lpFreq.path : null, below),
-      }),
-      h('div', { class: 'row' },
-        choice(scope, b.x.hpType, { label: 'Type', select: true, guard: safe.typeGuard(b.name, 'HP'), also: () => (below != null && isLinked(below) ? [lowerOf(below).x.lpType.path] : []) }),
-        outBtn(b.x.hpFreq, 'HP')),
-      below != null ? linkBox(below, `${lowerOf(below).name} low-pass`) : null,
-      fader(scope, b.x.lpFreq, {
-        label: 'Low-pass', guard: lpGuard,
-        sender: freqSender(b.x.lpFreq.path, above != null ? upperOf(above).x.hpFreq.path : null, above),
-      }),
-      h('div', { class: 'row' },
-        choice(scope, b.x.lpType, { label: 'Type', select: true, guard: typeGuardFor('LP', above), also: () => (above != null && isLinked(above) ? [upperOf(above).x.hpType.path] : []) }),
-        outBtn(b.x.lpFreq, 'LP')),
-      above != null ? linkBox(above, `${upperOf(above).name} high-pass`) : null,
-      fader(scope, b.x.gain, { guard: safe.gainGuard(b.name), onValue: (v) => safe.noteBandGain(b.name, v) }),
-      choice(scope, b.x.polarity, { guard: safe.typeGuard(b.name, 'polarity') }));
-  });
-  const ro = new ResizeObserver(redraw); ro.observe(graph); scope.add(() => ro.disconnect());
+  const format = h('span', { class: 'xo-format', title: 'Output configuration, set in the PA2’s setup wizard' });
+  const fallbackFormat = `${bands.length}-way${cfg.monoSub ? ', mono sub' : ''}`;
+  format.textContent = fallbackFormat;
+  scope.sub(DEVICE.outputFormat, (v) => { format.textContent = v || fallbackFormat; });
+  safe.masterFader.classList.add('compact');
+
+  select(sel);
   return h('section', { class: 'editor xover', 'data-locked': 'true' },
-    h('header', { class: 'ed-head' }, h('h2', {}, `Crossover · ${bands.length}-way`), h('div', { class: 'ed-tools' }, safe.lockButton, safe.muteAllButton)),
+    h('header', { class: 'ed-head' }, h('h2', {}, 'Crossover'), format, h('div', { class: 'ed-tools' }, safe.lockButton, safe.muteAllButton)),
     safe.statusLine,
-    h('div', { class: 'master' }, safe.masterFader, h('p', { class: 'hint' }, 'Moves every output band together, keeping their balance. All the way down mutes the outputs.')),
-    graph,
-    h('div', { class: 'xo-grid' }, cols),
+    h('div', { class: 'xo-sticky' }, graph, h('div', { class: 'xo-chips', role: 'tablist', 'aria-label': 'Band' }, chips)),
+    panelEl,
+    h('div', { class: 'xo-row master-row' }, h('span', { class: 'xo-row-label' }, 'Master'), safe.masterFader,
+      h('span', { class: 'hint' }, 'All bands together; bottom = mute')),
     safe.limitsPanel);
 }
 

@@ -115,8 +115,17 @@ export function xoverSafety(scope, cfg) {
 
   // ---------- per-control guards ----------
   const floorFor = (band) => (band === 'High' ? limits.highHpMin : band === 'Mid' ? limits.midHpMin : null);
+  /** For drags on the graph: same rules as dragging a fader. Returns the value to send, or null. */
+  const dragValue = (guard, cur, v) => {
+    if (guard.locked?.()) { guard.onLocked?.(); return null; }
+    const lo = guard.softMin?.(); const hi = guard.softMax?.();
+    const c = Number.isFinite(cur) ? cur : null;
+    if (lo != null && v < lo) v = Math.min(lo, c ?? lo);
+    if (hi != null && v > hi) v = Math.max(hi, c ?? hi);
+    return v;
+  };
   return {
-    lockButton, statusLine, muteAllButton, masterFader,
+    lockButton, statusLine, muteAllButton, masterFader, dragValue,
     plainGuard: () => ({ locked: lockedCheck, onLocked }),
     hpGuard: (band) => ({
       locked: lockedCheck, onLocked,

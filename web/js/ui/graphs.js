@@ -1,6 +1,6 @@
 // Canvas graphs: parametric EQ response with draggable bands, crossover, GEQ curve and RTA.
 import { parseNumber, formatDisplay, formatForDevice } from '../codec.js';
-import { h } from './widgets.js';
+import { h, armGate, isArmed, bumpArm } from './widgets.js';
 import { MODULES, GEQ_HZ } from '../catalog.js';
 
 /** One colour per EQ band / AFS filter, equal in lightness so none dominates on the dark panel. */
@@ -184,6 +184,7 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     return best;
   };
   canvas.addEventListener('pointerdown', (e) => {
+    if (!armGate(canvas, e)) return;
     const i = hit(e);
     if (i < 0) return;
     selected = i; onSelect?.(i); draw();
@@ -191,6 +192,7 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
+    bumpArm();
     const r = canvas.getBoundingClientRect();
     const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left, r.width)));
     const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top)) / (r.height / 2 - 10)) * range));
@@ -204,6 +206,7 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
   const end = () => { drag = null; };
   canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('wheel', (e) => {
+    if (!isArmed(canvas)) return;
     const i = hit(e); if (i < 0) return;
     e.preventDefault();
     const b = state[i]; const band = bands[i];
@@ -348,8 +351,8 @@ export function geqDraw(scope, bands, { range = 12 } = {}) {
     last = { fi, db };
     draw();
   };
-  canvas.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; drawing = true; last = null; stroke.length = 0; canvas.setPointerCapture(e.pointerId); apply(e); e.preventDefault(); });
-  canvas.addEventListener('pointermove', (e) => { if (drawing) apply(e); });
+  canvas.addEventListener('pointerdown', (e) => { if (e.button !== 0 || !armGate(canvas, e)) return; drawing = true; last = null; stroke.length = 0; canvas.setPointerCapture(e.pointerId); apply(e); e.preventDefault(); });
+  canvas.addEventListener('pointermove', (e) => { if (drawing) { bumpArm(); apply(e); } });
   const end = () => { drawing = false; last = null; stroke.length = 0; draw(); };
   canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
   const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
@@ -395,6 +398,116 @@ export function afsGraph(scope, filters, { isFixed }) {
     });
   }
   const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  canvas.redraw = draw;
+  return canvas;
+}
+
+/**
+ * Interactive crossover graph. Each band has three handles in its colour: high-pass and low-pass
+ * (drag sideways to move the frequency) and gain (drag up/down). A filter set to Out sits hollow at
+ * the edge and can be dragged in. Tap anywhere to select the loudest band at that frequency.
+ * opts: { bands: [{name}], selected(): i, onSelect(i), onFreq(i, 'hp'|'lp', hz), onGain(i, db) }
+ */
+export function xoverGraph(scope, opts) {
+  const canvas = h('canvas', { class: 'graph xo-graph', 'aria-label': 'Crossover response. Drag a band’s handles to change its filters and gain; tap to select a band.' });
+  const st = opts.bands.map((b) => ({ name: b.name }));
+  let raf = 0; let drag = null; let handles = [];
+  const draw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
+  const feed = rtaFeed(scope, draw);
+  const TOP = 12; const BOTTOM = -42;
+  const yOf = (db, hh) => ((TOP - db) / (TOP - BOTTOM)) * hh;
+  const dbOf = (y, hh) => TOP - (y / hh) * (TOP - BOTTOM);
+  const resp = (b, f) => (Number.isFinite(b.gain) ? b.gain : 0) + filt(b.hpType, b.hpFreq, f, true) + filt(b.lpType, b.lpFreq, f, false);
+  const colorOf = (name) => css(`--band-${name.toLowerCase()}`);
+
+  function paint() {
+    if (!canvas.isConnected) return;
+    const { ctx, w, h: hh } = setupCanvas(canvas);
+    drawRta(ctx, w, hh, feed);
+    ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4); }
+    for (const d of [12, 0, -12, -24, -36]) { const y = Math.round(yOf(d, hh)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d > 0 ? '+' : ''}${d}`, 4, y - 3); }
+    const sel = opts.selected();
+    handles = [];
+    st.forEach((b, i) => {
+      const col = colorOf(b.name); const on = i === sel;
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 2) { const y = yOf(Math.max(BOTTOM - 6, Math.min(TOP, resp(b, fOf(x, w)))), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      if (on) { ctx.lineTo(w, hh); ctx.lineTo(0, hh); ctx.closePath(); ctx.fillStyle = withAlpha(col, 0.12); ctx.fill(); }
+      ctx.strokeStyle = on ? col : withAlpha(col, 0.55); ctx.lineWidth = on ? 2.5 : 1.75; ctx.stroke();
+      const g = Number.isFinite(b.gain) ? b.gain : 0;
+      const hpX = Number.isFinite(b.hpFreq) ? xOf(b.hpFreq, w) : 6;
+      const lpX = Number.isFinite(b.lpFreq) ? xOf(b.lpFreq, w) : w - 6;
+      const atX = (x) => yOf(Math.max(BOTTOM, Math.min(TOP, resp(b, fOf(x, w)))), hh);
+      handles.push({ i, kind: 'hp', x: hpX, y: Number.isFinite(b.hpFreq) ? atX(hpX) : yOf(g, hh), out: !Number.isFinite(b.hpFreq) });
+      handles.push({ i, kind: 'lp', x: lpX, y: Number.isFinite(b.lpFreq) ? atX(lpX) : yOf(g, hh), out: !Number.isFinite(b.lpFreq) });
+      handles.push({ i, kind: 'gain', x: (hpX + lpX) / 2, y: yOf(Math.max(BOTTOM, Math.min(TOP, g)), hh) });
+    });
+    // Draw unselected bands' handles small, the selected band's large with labels.
+    for (const hd of [...handles].sort((a, b) => (a.i === sel) - (b.i === sel))) {
+      const col = colorOf(st[hd.i].name); const on = hd.i === sel;
+      ctx.beginPath();
+      if (hd.kind === 'gain') ctx.roundRect(hd.x - (on ? 14 : 9), hd.y - (on ? 6 : 4), on ? 28 : 18, on ? 12 : 8, 4);
+      else ctx.arc(hd.x, hd.y, on ? 9 : 5.5, 0, Math.PI * 2);
+      if (hd.out) { ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.stroke(); } else { ctx.fillStyle = on ? col : withAlpha(col, 0.8); ctx.fill(); }
+      if (on && drag && drag.i === hd.i && drag.kind === hd.kind) { ctx.lineWidth = 2.5; ctx.strokeStyle = css('--text'); ctx.stroke(); }
+      if (on && hd.kind !== 'gain') {
+        ctx.font = '700 10px "Barlow Condensed", sans-serif'; ctx.fillStyle = '#161b21'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        if (!hd.out) ctx.fillText(hd.kind === 'hp' ? 'HP' : 'LP', hd.x, hd.y + 0.5);
+        ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      }
+    }
+    // Readout while dragging
+    if (drag) {
+      const b = st[drag.i];
+      const txt = drag.kind === 'gain' ? `${b.name} gain ${formatDisplay(b.gain, 'db')}` : `${b.name} ${drag.kind === 'hp' ? 'high-pass' : 'low-pass'} ${formatDisplay(drag.kind === 'hp' ? b.hpFreq : b.lpFreq, 'hz')}`;
+      ctx.font = '600 14px "Barlow Condensed", sans-serif'; ctx.fillStyle = css('--text'); ctx.textAlign = 'center';
+      ctx.fillText(txt, w / 2, 18); ctx.textAlign = 'start';
+    }
+  }
+
+  const local = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }; };
+  const hit = (pt) => {
+    const sel = opts.selected();
+    let best = null; let bd = 26 * 26;
+    for (const hd of handles) {
+      const d = (hd.x - pt.x) ** 2 + (hd.y - pt.y) ** 2 - (hd.i === sel ? 120 : 0); // prefer the selected band
+      if (d < bd) { bd = d; best = hd; }
+    }
+    return best;
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !armGate(canvas, e)) return;
+    const pt = local(e);
+    const hd = hit(pt);
+    if (!hd) {
+      // Select the band that is loudest where you tapped.
+      const f = fOf(pt.x, pt.w);
+      let bi = 0; let bv = -Infinity;
+      st.forEach((b, i) => { const v = resp(b, f); if (v > bv) { bv = v; bi = i; } });
+      opts.onSelect(bi); draw(); return;
+    }
+    if (hd.i !== opts.selected()) opts.onSelect(hd.i);
+    drag = hd; canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    bumpArm();
+    const pt = local(e);
+    if (drag.kind === 'gain') {
+      const db = Math.round(Math.max(-60, Math.min(20, dbOf(pt.y, pt.h))) * 2) / 2;
+      opts.onGain(drag.i, db);
+    } else {
+      const f = Math.min(20000, Math.max(16, fOf(pt.x, pt.w)));
+      const fr = f < 100 ? Math.round(f) : f < 1000 ? Math.round(f / 5) * 5 : Math.round(f / 50) * 50;
+      opts.onFreq(drag.i, drag.kind, fr);
+    }
+    draw();
+  });
+  const end = () => { drag = null; draw(); };
+  canvas.addEventListener('pointerup', end); canvas.addEventListener('pointercancel', end);
+  const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  canvas.setBand = (i, k, v) => { st[i][k] = v; draw(); };
   canvas.redraw = draw;
   return canvas;
 }

@@ -41,6 +41,8 @@ export const DEVICE = {
   hwVersion: node('Node\\SV\\HardwareVersion'),
   presetModified: node('Node\\Settings\\SV\\PresetIsModified'),
   currentPreset: storage('CurrentPreset'),
+  // Output configuration chosen in the setup wizard, e.g. "Stereo 3-Way with Mono Sub" [bin]
+  outputFormat: node('Node\\SetupWizardCurrentChoices\\SV\\WizardPaOutputFormat'),
 };
 
 export const CROSSOVER_AT = { numBands: at('Crossover', 'NumBands'), monoSub: at('Crossover', 'MonoSub') };

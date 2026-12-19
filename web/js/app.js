@@ -154,6 +154,9 @@ function shell() {
   };
   s.on(client, 'state', renderBanner); renderBanner();
   $('#app').replaceChildren(h('div', { class: 'shell' }, top, banner, flow, h('div', { class: 'body' }, detail, rail)));
+  // Pinned elements (the crossover graph on phones) sit just under the sticky top bar.
+  const ro = new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', `${top.offsetHeight}px`));
+  ro.observe(top); s.add(() => ro.disconnect());
   route();
 }
 
