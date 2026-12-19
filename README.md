@@ -20,7 +20,7 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 |---|---|
 | Graphic EQ | 31 bands, stereo or dual-mono (read from the unit), quick curves; **draw a curve across the spectrum** in one stroke, faders for fine tuning |
 | AutoEQ and output PEQs | 8 bands each, drawn as a response curve you drag directly |
-| Crossover | 2- or 3-way, mono sub, filter types, Out, gain and polarity, with a response plot; master attenuator (+6 dB to −∞) and speaker protection |
+| Crossover | 2- or 3-way, mono sub, shown low → high. Linked crossover points by default (one frequency and filter type per split sets both sides), or every filter separately; gain, polarity, response plot, master attenuator (+6 dB to −∞) and speaker protection |
 | AFS | mode, content, fixed filters, live lift, clear |
 | Dynamics, delays, sub synth | all parameters |
 | Presets | recall, store, names |

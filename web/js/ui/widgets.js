@@ -123,7 +123,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
   };
   scope.add(() => clearInterval(ramp));
 
-  if (!sender) scope.sub(p.path, (raw) => {
+  if (!String(p.path).startsWith('local:')) scope.sub(p.path, (raw) => {
     if (dragging) return;
     if (/^out$/i.test(raw)) { outState = p.out || 'low'; value = NaN; } else { outState = null; value = parseNumber(raw, p.unit); }
     render(); onValue?.(value);
@@ -209,9 +209,9 @@ export function toggle(scope, p, { label = p.label, onText = 'On', offText = 'Of
 }
 
 // ---------- Segmented choice ----------
-export function choice(scope, p, { label = p.label, labels = {}, select = p.options.length > 4, guard = null } = {}) {
+export function choice(scope, p, { label = p.label, labels = {}, select = p.options.length > 4, guard = null, also = [] } = {}) {
   let current = null;
-  const ok = (v) => !guard || guard(v, current);
+  const ok = (v) => { if (guard && !guard(v, current)) return false; for (const x of also) scope.client.set(x, v); return true; };
   if (select) {
     const sel = h('select', { 'aria-label': label }, p.options.map((o) => h('option', { value: o }, labels[o] || o)));
     scope.sub(p.path, (v) => { current = v; if (!p.options.includes(v)) sel.append(h('option', { value: v }, v)); sel.value = v; });

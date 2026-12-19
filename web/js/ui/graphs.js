@@ -171,7 +171,6 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath } = {
 /** Crossover magnitude per output band. bandsState: [{name, hpType, hpFreq, lpType, lpFreq, gain}] */
 export function crossoverGraph() {
   const canvas = h('canvas', { class: 'graph', 'aria-label': 'Crossover response' });
-  const colors = ['--band-high', '--band-mid', '--band-low'];
   canvas.update = (bands) => {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
@@ -189,7 +188,7 @@ export function crossoverGraph() {
         const y = yOf(Math.max(bottom - 5, Math.min(top, db)));
         x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
       }
-      ctx.strokeStyle = css(colors[i] || '--curve'); ctx.lineWidth = 2.25; ctx.stroke();
+      ctx.strokeStyle = css(`--band-${String(b.name || '').toLowerCase()}`) || css('--curve'); ctx.lineWidth = 2.25; ctx.stroke();
     });
   };
   return canvas;
