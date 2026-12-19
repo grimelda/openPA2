@@ -5,7 +5,7 @@ browser on your laptop and as an Android app, from one shared interface.
 
 If you appreciate this work and it saves you a gig- please consider supporting financially [via kofi](https://ko-fi.com/prokoda)! 
 
-![openPA2 on a laptop](docs/screenshot-desktop.png)
+![openPA2 on a laptop](docs/screenshot-browser.png)
 
 - **Web app:** https://grimelda.github.io/openPA2/ (try it without hardware: https://grimelda.github.io/openPA2/?demo)
 - **Laptop:** run the small bridge, then open `http://localhost:19280`, or the hosted page above.
