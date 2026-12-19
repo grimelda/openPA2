@@ -495,15 +495,17 @@ export function metersRail(scope, cfg) {
       const p = MODULES.meters.outputs[bi * 2 + lr];
       const m = meterBar(scope, p, `${outLabels[b]} ${lr ? 'R' : 'L'}`);
       const mute = toggle(scope, lr ? o.muteR : o.muteL, { label: 'M', cls: 'mute' });
+      mute.title = `Mute ${b} ${lr ? 'right' : 'left'}`;
       outs.push(h('div', { class: 'mt-strip' }, m, mute));
     });
   });
   const all = cfg.outputs.flatMap((b) => [MODULES.outputs[b].muteL.path, MODULES.outputs[b].muteR.path]);
   const panic = h('button', { class: 'btn danger small', type: 'button', title: 'Mute every output now',
     onclick: () => { for (const p of all) scope.client.set(p, 'On'); toast('All outputs muted.'); } }, 'Mute all');
-  return h('div', { class: 'rail' },
+  return h('div', { class: 'rail', role: 'group', 'aria-label': 'Levels and output mutes' },
     h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins)),
-    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs), panic));
+    h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'Out'), h('div', { class: 'mt-row' }, outs)),
+    panic);
 }
 
 // ---------- Presets ----------

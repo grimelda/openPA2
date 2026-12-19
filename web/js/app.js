@@ -153,7 +153,8 @@ function shell() {
     banner.textContent = client.state === 'reconnecting' ? 'Lost contact with the PA2. Reconnecting… your changes are held and sent when it’s back.' : client.state === 'failed' ? 'The PA2 rejected the password.' : 'Connecting…';
   };
   s.on(client, 'state', renderBanner); renderBanner();
-  $('#app').replaceChildren(h('div', { class: 'shell' }, top, banner, flow, h('div', { class: 'body' }, detail, rail)));
+  // Chain and meters share one compact deck under the top bar; the editor gets the full width below.
+  $('#app').replaceChildren(h('div', { class: 'shell' }, top, banner, h('div', { class: 'deck' }, flow, rail), detail));
   // Pinned elements (the crossover graph on phones) sit just under the sticky top bar.
   const ro = new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', `${top.offsetHeight}px`));
   ro.observe(top); s.add(() => ro.disconnect());
