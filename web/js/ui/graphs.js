@@ -291,7 +291,7 @@ export function rtaGraph() {
  * spectrum and every band you pass is set to the height of your line. Bands between two
  * pointer samples are interpolated, so fast strokes leave no gaps.
  */
-export function geqDraw(scope, bands, { range = 12 } = {}) {
+export function geqDraw(scope, bands, { range = 12, overlay = null } = {}) {
   const canvas = h('canvas', { class: 'graph geq-draw', 'aria-label': 'Draw the graphic EQ curve: drag across the bands to set their gain' });
   const n = bands.length;
   const gains = new Array(n).fill(NaN);
@@ -299,19 +299,44 @@ export function geqDraw(scope, bands, { range = 12 } = {}) {
   let raf = 0; let last = null; let drawing = false;
   bands.forEach((b, i) => scope.sub(b.path, (v) => { gains[i] = parseNumber(v, 'db'); draw(); }));
   const feed = rtaFeed(scope, () => draw());
-  const yOf = (db, hh) => hh / 2 - (db / range) * (hh / 2 - 8);
-  const dbOf = (y, hh) => Math.max(-range, Math.min(range, Math.round(((hh / 2 - y) / (hh / 2 - 8)) * range * 2) / 2));
+  // With a contour showing, the scale extends down to its −24 dB floor; the band below −range is
+  // shaded as beyond what the PA2's faders can reach.
+  let lo = -range;
+  const yOf = (db, hh) => 8 + ((range - db) / (range - lo)) * (hh - 16);
+  const dbOf = (y, hh) => Math.max(-range, Math.min(range, Math.round((range - ((y - 8) / (hh - 16)) * (range - lo)) * 2) / 2));
   function draw() { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }
+  canvas.refresh = draw;
   function paint() {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
+    const ov = overlay?.();
+    lo = ov ? Math.min(-range, ov.floor ?? -range) : -range;
     drawRta(ctx, w, hh, feed, n);
     const cw = w / n;
+    if (lo < -range) {
+      const yr = yOf(-range, hh);
+      ctx.fillStyle = css('--grid'); ctx.globalAlpha = 0.35; ctx.fillRect(0, yr, w, hh - yr); ctx.globalAlpha = 1;
+      ctx.font = '500 11px "Barlow", sans-serif'; ctx.fillStyle = css('--muted');
+      ctx.textAlign = 'right'; ctx.fillText(`below −${range} dB: beyond the PA2's range`, w - 10, hh - 8); ctx.textAlign = 'start';
+    }
     ctx.strokeStyle = css('--grid'); ctx.lineWidth = 1;
-    for (const d of [-12, -6, 0, 6, 12]) {
+    ctx.font = '600 10px "Barlow Condensed", sans-serif';
+    for (let d = range; d >= lo; d -= 6) {
       const y = Math.round(yOf(d, hh)) + 0.5;
       ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid');
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      if (lo < -range) { ctx.fillStyle = css('--muted'); ctx.fillText(`${d > 0 ? '+' : ''}${d}`, 3, y - 2); }
+    }
+    if (ov) {
+      // The full (100% wet) contour, dashed, and the curve at the current mix, both before the device's clamp.
+      const line = (vals, dash, alpha, width) => {
+        ctx.beginPath();
+        vals.forEach((g, i) => { const x = (i + 0.5) * cw; const y = yOf(Math.max(lo, Math.min(range, g)), hh); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+        ctx.setLineDash(dash); ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = css('--accent'); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      };
+      line(ov.full, [5, 5], 0.55, 1.5);
+      line(ov.wet, [], 0.9, 1.5);
     }
     const y0 = yOf(0, hh);
     gains.forEach((g, i) => {

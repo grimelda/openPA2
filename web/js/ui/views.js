@@ -4,20 +4,107 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
+import { CONTOURS, CONTOUR_MAX, CONTOUR_MIN, contourGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
   ...body);
 
 // ---------- Graphic EQ ----------
+// Contour state per GEQ (stereo / left / right), kept across view switches for this session.
+// base = the bands as they were before the contour (the dry signal); bands = base + mix × contour.
+const contourState = new Map();
+
+function geqContour(scope, g, onChange) {
+  const key = g.enable.path;
+  if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, base: null });
+  const st = contourState.get(key);
+  const cur = () => g.bands.map((b) => { const v = parseNumber(scope.client.values.get(b.path), 'db'); return Number.isFinite(v) ? v : 0; });
+  const gains = () => contourGains(st.id, st.invert);
+  const wet = () => { const c = gains(); return c && st.base.map((v, i) => v + (st.mix / 100) * c[i]); };
+  let applying = false; let raf = 0;
+  const apply = () => {
+    const w = wet(); if (!w) return;
+    applying = true;
+    w.forEach((v, i) => {
+      const db = Math.max(-12, Math.min(12, Math.round(v * 2) / 2));
+      const p = g.bands[i];
+      if (parseNumber(scope.client.values.get(p.path), 'db') !== db) scope.client.set(p.path, db.toFixed(1));
+    });
+    applying = false;
+    onChange();
+  };
+  const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(apply); onChange(); };
+  // A band changed by hand (fader, drawing, Flatten) while a contour is on moves the dry curve under it,
+  // so the contour stays on top of your edit instead of overwriting it.
+  g.bands.forEach((b, i) => scope.sub(b.path, (v, local) => {
+    if (applying || !local || !st.base) return;
+    const c = gains(); const db = parseNumber(v, 'db');
+    if (c && Number.isFinite(db)) st.base[i] = db - (st.mix / 100) * c[i];
+  }));
+
+  const sel = h('select', { 'aria-label': 'Loudness contour' },
+    ...CONTOURS.map((c) => h('option', { value: c.id, selected: c.id === st.id }, c.label)));
+  const note = h('span', { class: 'hint contour-note' });
+  const invBtn = h('button', { type: 'button', class: 'toggle', 'aria-pressed': String(st.invert) }, h('span', { class: 'led' }), h('span', { class: 'tg-label' }, 'Invert'));
+  const mixParam = { path: `local:geq-mix:${key}`, label: 'Dry / wet', unit: '%', min: 0, max: 100, step: 1 };
+  const mix = fader(scope, mixParam, {
+    compact: true,
+    format: (v) => `${Math.round(v)}% wet`,
+    sender: (v) => { st.mix = v; mix.setValue(v); if (st.base) schedule(); },
+  });
+  mix.setValue(st.mix);
+  const sync = () => {
+    const c = CONTOURS.find((x) => x.id === st.id);
+    const on = st.id !== 'none';
+    invBtn.disabled = !on; mix.classList.toggle('disabled', !on);
+    invBtn.setAttribute('aria-pressed', String(st.invert)); invBtn.classList.toggle('on', st.invert);
+    note.textContent = on
+      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Peak +${CONTOUR_MAX} dB, floor ${CONTOUR_MIN} dB${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
+      : 'Pick a contour to lay it over your current curve.';
+  };
+  sel.addEventListener('change', () => {
+    const was = st.id; st.id = sel.value;
+    if (st.id === 'none') {
+      // Off: back to the dry curve.
+      const base = st.base; st.base = null;
+      if (base) { applying = true; base.forEach((v, i) => scope.client.set(g.bands[i].path, Math.max(-12, Math.min(12, Math.round(v * 2) / 2)).toFixed(1))); applying = false; }
+      onChange();
+    } else {
+      if (was === 'none' || !st.base) st.base = cur();
+      schedule();
+    }
+    sync();
+  });
+  invBtn.addEventListener('click', () => { if (st.id === 'none') return; st.invert = !st.invert; sync(); schedule(); });
+  const keep = h('button', {
+    class: 'btn ghost', type: 'button', title: 'Keep the bands as they are now and turn the contour off',
+    onclick: () => { st.base = null; st.id = 'none'; sel.value = 'none'; sync(); onChange(); },
+  }, 'Keep');
+  sync();
+  scope.add(() => cancelAnimationFrame(raf));
+  const overlay = () => {
+    const c = gains(); if (!c || !st.base) return null;
+    return { full: st.base.map((v, i) => v + c[i]), wet: wet(), floor: Math.min(...st.base) + CONTOUR_MIN };
+  };
+  const el = h('div', { class: 'geq-contour' },
+    h('div', { class: 'row wrap' }, h('label', { class: 'field-label' }, 'Contour'), sel, invBtn, keep),
+    mix, note);
+  return { el, overlay };
+}
+
 export function geqView(scope, cfg) {
   const make = (g, name) => {
     const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
+    let drawSurface = null;
+    const contour = geqContour(scope, g, () => drawSurface?.refresh());
+    drawSurface = geqDraw(scope, g.bands, { overlay: contour.overlay });
     return h('div', { class: 'geq-block' },
       h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), choice(scope, g.curve, { labels: { PerformanceVenue: 'Venue', MyBand: 'My band' }, select: true })),
+      contour.el,
       // Drawing surface and faders share one scroll area, so each column lines up with its fader.
       h('div', { class: 'geq-scroll' },
-        geqDraw(scope, g.bands),
+        drawSurface,
         h('div', { class: 'geq', role: 'group', 'aria-label': `${name || 'Stereo'} graphic EQ, 31 bands` }, faders)),
       h('div', { class: 'row' }, h('button', {
         class: 'btn ghost', type: 'button',
@@ -28,7 +115,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, 'Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB.'));
+    h('p', { class: 'hint' }, 'Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sits on top of your curve: the dashed line is the full contour, the solid line is it at the current dry/wet mix; edits you make underneath are kept. Off returns to your curve, Keep makes the result your new curve.'));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------

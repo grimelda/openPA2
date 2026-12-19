@@ -367,3 +367,12 @@ select { width: auto; }
   .tools { order: 3; width: 100%; justify-content: space-between; }
   h2 { font-size: 23px; }
 }
+
+/* GEQ loudness contour */
+.geq-contour { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--grid); border-radius: var(--r-m); }
+.geq-contour select { min-width: 12em; }
+.geq-contour .row { align-items: center; }
+.geq-contour .fader.h { max-width: 520px; }
+.geq-contour .fader.disabled { opacity: .45; pointer-events: none; }
+.geq-contour .toggle:disabled { opacity: .45; cursor: default; }
+.contour-note { margin: 0; }
