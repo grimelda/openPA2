@@ -561,6 +561,23 @@ export function metersRail(scope, cfg) {
     h('div', { class: 'rail-group' }, h('span', { class: 'rail-title' }, 'In'), h('div', { class: 'mt-row' }, ins), panic));
 }
 
+/**
+ * Copy to the clipboard. navigator.clipboard only exists on https or localhost, so on an iPad using the
+ * bridge over plain http it falls back to the older select-and-copy route.
+ */
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(() => toast('Log copied.'), () => fallback()); return; }
+  fallback();
+  function fallback() {
+    const ta = h('textarea', { readonly: true, style: { position: 'fixed', top: '0', left: '0', opacity: '0' } });
+    ta.value = text; document.body.append(ta);
+    ta.focus(); ta.setSelectionRange(0, text.length);
+    let ok = false; try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    toast(ok ? 'Log copied.' : 'Copy failed: select the log text and copy it by hand.');
+  }
+}
+
 // ---------- Presets ----------
 export function presetsView(scope, { currentPath, modifiedPath }) {
   const p = MODULES.presets;
@@ -607,7 +624,7 @@ export function logView(scope) {
   const input = h('input', { type: 'text', placeholder: 'get "\\\\Preset\\Compressor\\SV\\Threshold"', 'aria-label': 'Raw command', spellcheck: 'false', autocapitalize: 'off' });
   const send = () => { if (input.value.trim()) { scope.client.raw(input.value.trim()); input.value = ''; } };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  return panel('Session log', [h('button', { class: 'btn ghost small', type: 'button', onclick: () => navigator.clipboard?.writeText(scope.client.log.join('\n')) }, 'Copy log')],
+  return panel('Session log', [h('button', { class: 'btn ghost small', type: 'button', onclick: () => copyText(scope.client.log.join('\n')) }, 'Copy log')],
     pre, h('div', { class: 'row console' }, input, h('button', { class: 'btn', type: 'button', onclick: send }, 'Send')),
     h('p', { class: 'hint' }, 'Raw commands go straight to the unit. Meter traffic is hidden from this log.'));
 }

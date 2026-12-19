@@ -81,6 +81,37 @@ The hosted page at https://grimelda.github.io/openPA2/ works too, as long as the
 same computer; it works offline once loaded. If you host `web/` somewhere else, start the bridge with
 `--allow-origin https://your.host` so that page may use it.
 
+## iPad or iPhone (Safari)
+
+Safari can't talk to the PA2 directly either, so the bridge runs on a Mac (or any laptop) on the same
+network and the iPad opens the page the bridge serves. Use that page, not the GitHub one: the hosted page
+is https and the bridge is plain http, and Safari blocks that mix.
+
+**Once, on the Mac:**
+
+1. Install Node.js 18 or newer from https://nodejs.org (check with `node -v` in Terminal).
+2. Download or clone this repository.
+
+**Each time:**
+
+1. Put the Mac, the iPad and the PA2 on the same Wi-Fi. A router just for the PA2, without internet, is the
+   most reliable.
+2. In Terminal, in the repository folder, run:
+   ```sh
+   npm run start:lan        # same as: node bridge/pa2-bridge.mjs --lan
+   ```
+   It prints the address to open, for example `http://192.168.1.20:19280` and `http://Your-Mac.local:19280`.
+3. The first time, macOS asks whether **node** may accept incoming network connections: click **Allow**.
+   If you missed it, go to System Settings → Network → Firewall → Options and set node to *Allow incoming
+   connections*.
+4. On the iPad, open that address in Safari. Type `http://` in front, since Safari otherwise tries https.
+5. Tap **Search network**, pick the PA2, and connect. The default password is `administrator`.
+
+Keep the Terminal window open while you play, and keep the Mac awake (System Settings → Lock Screen, or run
+`caffeinate -d` in a second Terminal window). In Safari, Share → *Add to Home Screen* gives the app its own
+icon. If the iPad can't load the page, check that both devices are on the same network and that the
+firewall allows node; some guest or venue Wi-Fi networks block devices from reaching each other.
+
 ## Android
 
 Install `openpa2-<version>.apk` from Releases. It is the same web interface in a WebView, with

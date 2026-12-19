@@ -197,9 +197,24 @@ function discover(onDevice, onDone) {
   setTimeout(() => { try { sock.close(); } catch { /* closed */ } onDone(); }, 3000);
 }
 
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use: is the bridge already running in another window?`);
+  else console.error(e.message);
+  process.exit(1);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`PA2 bridge running: open http://localhost:${PORT}`);
   if (HOST === '0.0.0.0') {
-    for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) console.log(`  on your network: http://${a.address}:${PORT}`);
-  } else console.log('  (add --lan to reach it from a phone or tablet on the same network)');
+    const ips = [];
+    for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) ips.push(a.address);
+    console.log('');
+    console.log('  On an iPad, iPhone or Android tablet on the same Wi-Fi, open in the browser:');
+    for (const ip of ips) console.log(`    http://${ip}:${PORT}`);
+    // macOS answers to <computer name>.local over Bonjour, which survives the IP address changing.
+    if (process.platform === 'darwin') console.log(`    http://${os.hostname().replace(/\.local$/, '')}.local:${PORT}`);
+    if (!ips.length) console.log('    (no network address found: is this computer on Wi-Fi or Ethernet?)');
+    console.log('  Type http:// in front, not https://. On a Mac, click Allow if asked whether node may accept incoming connections.');
+    console.log('  Keep this window open while you use the app. Ctrl+C stops the bridge.');
+  } else console.log('  (add --lan, or run `npm run start:lan`, to reach it from an iPad, phone or tablet on the same network)');
 });
