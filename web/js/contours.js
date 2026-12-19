@@ -83,18 +83,35 @@ export const CONTOURS = [
   { id: 'itu468', label: 'ITU-R 468', fn: itu468, note: 'Noise weighting, 6 kHz presence peak' },
 ];
 
-/**
- * The contour's 31 GEQ gains in dB (unrounded), or null for 'none'.
- * top: the highest gain allowed (+6 with the boost limit on, +12 off).
- * offset −1 … 1: 0 keeps the shape; positive squashes it up towards `top`, negative down towards −12.
- * Endpoints stay put and the curve stays monotonic in its own values, so no band is ever clipped.
- */
-export function contourGains(id, invert = false, { top = SAFE_BOOST, offset = 0 } = {}) {
+// A contour is held as 31 positions u in 0 … 1 (0 = its lowest band, 1 = its highest). On the GEQ:
+//   gain = mix × (−12 + (top + 12) × u^e),   e = 3^−offset
+// top is the boost limit (+6, or +12 unlocked); offset −1 … 1 bends the curve down or up without
+// clipping, since u^e stays in 0 … 1. Hand-edited bands are stored the same way, so the sliders scale them too.
+const exp = (offset) => 3 ** -Math.max(-1, Math.min(1, offset));
+
+/** The contour's 31 positions (0 … 1), or null for 'none'. Normalised to 0 dB at 1 kHz first, then inverted if asked. */
+export function contourUnits(id, invert = false) {
   const c = CONTOURS.find((x) => x.id === id);
   if (!c?.fn) return null;
   const ref = c.fn(1000);
   const raw = GEQ_HZ.map((f) => (invert ? -1 : 1) * (c.fn(f) - ref));
   const lo = Math.min(...raw); const span = Math.max(...raw) - lo || 1;
-  const e = 3 ** -Math.max(-1, Math.min(1, offset));
-  return raw.map((v) => GEQ_FLOOR + (top - GEQ_FLOOR) * ((v - lo) / span) ** e);
+  return raw.map((v) => (v - lo) / span);
+}
+
+/** Position → gain in dB. */
+export function unitToDb(u, { top = SAFE_BOOST, offset = 0, mix = 1 } = {}) {
+  return mix * (GEQ_FLOOR + (top - GEQ_FLOOR) * u ** exp(offset));
+}
+
+/** Gain in dB → position, the inverse of unitToDb (clamped to 0 … 1). At 0% wet the gain is read as 100% wet. */
+export function dbToUnit(db, { top = SAFE_BOOST, offset = 0, mix = 1 } = {}) {
+  const g = mix > 0.01 ? db / mix : db;
+  const t = Math.max(0, Math.min(1, (g - GEQ_FLOOR) / (top - GEQ_FLOOR)));
+  return t ** (1 / exp(offset));
+}
+
+/** The contour's 31 gains in dB at 100% wet (unrounded), or null for 'none'. */
+export function contourGains(id, invert = false, { top = SAFE_BOOST, offset = 0 } = {}) {
+  return contourUnits(id, invert)?.map((u) => unitToDb(u, { top, offset })) ?? null;
 }

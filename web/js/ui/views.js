@@ -4,7 +4,7 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
-import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains } from '../contours.js';
+import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
@@ -12,8 +12,9 @@ const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
 
 // ---------- Graphic EQ ----------
 // Contour state per GEQ (stereo / left / right), kept across view switches for this session.
-// While a contour is on, every band is simply: contour × mix, unless you changed that band by hand,
-// in which case it keeps your value (an override) until you revert it or pick another contour.
+// While a contour is on, every band is a position on the contour's scale (see contours.js), shown at the
+// current dry/wet and offset. A band you change by hand gets its own position (an override) until you
+// revert it or pick another contour; dry/wet and offset scale overrides exactly like the contour.
 const contourState = new Map();
 
 // Boost limit shared by all GEQs: bands stay at or below +6 dB unless it is unlocked. Unlocking asks
@@ -66,13 +67,13 @@ function geqContour(scope, g, onChange) {
   if (!contourState.has(key)) contourState.set(key, { id: 'none', invert: false, mix: 100, offset: 0, overrides: new Map() });
   const st = contourState.get(key);
   const on = () => st.id !== 'none';
-  const shape = () => contourGains(st.id, st.invert, { top: boostTop(), offset: st.offset / 100 });
+  const opts = (mix = st.mix / 100) => ({ top: boostTop(), offset: st.offset / 100, mix });
+  const shape = () => contourGains(st.id, st.invert, opts(1));
   const round = (v) => Math.round(v * 2) / 2;
-  // What each band should be: your override, else the contour at the current mix.
-  const targets = () => {
-    const c = shape(); if (!c) return null;
-    return c.map((v, i) => (st.overrides.has(i) ? Math.min(boostTop(), st.overrides.get(i)) : round(v * st.mix / 100)));
-  };
+  // Each band's position: your override, else the contour's. Then shown at the current sliders.
+  const units = () => { const u = contourUnits(st.id, st.invert); return u && u.map((v, i) => (st.overrides.has(i) ? st.overrides.get(i) : v)); };
+  const targets = () => units()?.map((u) => round(unitToDb(u, opts()))) ?? null;
+  const overrideDb = (i) => round(unitToDb(st.overrides.get(i), opts()));
   let applying = false; let raf = 0; let rampT = 0;
   // Send the targets. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
   const apply = () => {
@@ -96,11 +97,10 @@ function geqContour(scope, g, onChange) {
   g.bands.forEach((b, i) => scope.sub(b.path, (v, local) => {
     if (applying || !local || !on()) return;
     const db = parseNumber(v, 'db');
-    if (Number.isFinite(db)) { st.overrides.set(i, db); refresh(); }
+    if (Number.isFinite(db)) { st.overrides.set(i, dbToUnit(db, opts())); refresh(); }
   }));
   scope.on(boost, 'change', () => {
     if (!on()) return;
-    for (const [i, v] of st.overrides) if (v > boostTop()) st.overrides.set(i, boostTop());
     schedule();
   });
 
@@ -132,10 +132,10 @@ function geqContour(scope, g, onChange) {
       ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Runs from ${GEQ_FLOOR} to +${boostTop()} dB at 100% wet${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
       : 'Pick a contour to set the bands to it.';
     const list = [...st.overrides.entries()].sort((x, y) => x[0] - y[0]);
-    chips.replaceChildren(...list.map(([i, db]) => h('button', {
+    chips.replaceChildren(...list.map(([i]) => { const db = overrideDb(i); return h('button', {
       type: 'button', class: 'chip', title: `Back to the contour at ${GEQ_BANDS[i]}`,
       onclick: () => { st.overrides.delete(i); schedule(); },
-    }, `${GEQ_BANDS[i]} ${db > 0 ? '+' : ''}${db.toFixed(1)} ×`)));
+    }, `${GEQ_BANDS[i]} ${db > 0 ? '+' : ''}${db.toFixed(1)} ×`); }));
     overrideRow.hidden = !on() || !list.length;
     onChange();
   }
@@ -188,7 +188,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sets every band: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Bands you change by hand keep your value and are ringed; tap one under "Changed by hand" to put it back on the contour. Picking another contour clears them; dry/wet and offset never do. Off leaves the bands as they are. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
+    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sets every band: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Bands you change by hand are ringed and listed under "Changed by hand"; tap one to put it back on the contour. Dry/wet and offset scale them along with the contour; picking another contour clears them. Off leaves the bands as they are. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
