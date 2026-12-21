@@ -1,6 +1,6 @@
 // App shell: connection screen, signal-flow strip, routing, status.
 import { PA2Client } from './client.js';
-import { detectTransport, DemoTransport, USB_HOST } from './transports.js';
+import { detectTransport, DemoTransport } from './transports.js';
 import { MODULES, FLOW, DEVICE, CROSSOVER_AT, isPresetModified } from './catalog.js';
 import { h, Scope } from './ui/widgets.js';
 import * as V from './ui/views.js';
@@ -28,19 +28,18 @@ let viewScope = null; let shellScope = null;
 function connectScreen(message) {
   const found = h('ul', { class: 'found', 'aria-live': 'polite' });
   const last = store.get('last', {});
-  const ip = h('input', { id: 'ip', type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '192.168.1.50', value: last.host && last.host !== USB_HOST ? last.host : '' });
+  const ip = h('input', { id: 'ip', type: 'text', inputmode: 'decimal', autocomplete: 'off', placeholder: '192.168.1.50', value: last.host || '' });
   const pw = h('input', { id: 'pw', type: 'password', autocomplete: 'current-password', value: store.get('pw', '') || 'administrator' });
   const remember = h('input', { id: 'rem', type: 'checkbox', checked: store.get('rememberPw', false) });
   const status = h('p', { class: 'status', role: 'status' }, message || '');
+  const usbNote = h('p', { class: 'hint', hidden: true }, 'A PA2 is plugged into this computer by USB. Its USB port is only for firmware updates and can’t control the unit. Connect the PA2 by network cable or Wi-Fi instead.');
+  watchUsbPa2((on) => { usbNote.hidden = !on; });
   const scanBtn = h('button', { class: 'btn', type: 'button', onclick: scan }, 'Search network');
-  // Over USB the browser talks to the PA2 itself (Web Serial), so this works without the bridge.
-  const usbBtn = transport.usb ? h('button', { class: 'btn', type: 'button', title: 'PA2 plugged into this computer by USB', onclick: () => go(USB_HOST) }, 'Connect over USB') : null;
   const bridgeNote = h('div', { class: 'bridge-note', hidden: true },
     h('p', {}, 'This page needs the PA2 bridge running on this computer, because browsers can’t open the PA2’s network port directly. ',
       h('a', { href: 'openpa2.mjs', download: 'openpa2.mjs' }, 'Download openpa2.mjs'), ' (one file, works offline) and run it with Node.js:'),
     h('pre', {}, 'node ~/Downloads/openpa2.mjs'),
-    h('p', {}, 'It opens the app at ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), ', which needs no internet. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'),
-    usbBtn ? h('p', {}, 'PA2 plugged in by USB? ', h('strong', {}, 'Connect over USB'), ' works without the bridge.') : null);
+    h('p', {}, 'It opens the app at ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), ', which needs no internet. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'));
 
   if (transport.kind === 'bridge') {
     const onB = (e) => { bridgeNote.hidden = e.detail; scanBtn.disabled = !e.detail; };
@@ -53,7 +52,7 @@ function connectScreen(message) {
     store.set('last', { host });
     store.set('rememberPw', remember.checked);
     store.set('pw', remember.checked ? pw.value : '');
-    status.textContent = host === USB_HOST ? 'Connecting over USB…' : `Connecting to ${host}…`;
+    status.textContent = `Connecting to ${host}…`;
     client.connect(host, pw.value || 'administrator');
   }
 
@@ -67,8 +66,8 @@ function connectScreen(message) {
       if (d.model && !/PA2/i.test(d.model)) return;
       let li = seen.get(d.ip);
       if (!li) { li = h('li'); seen.set(d.ip, li); found.append(li); }
-      li.replaceChildren(h('button', { class: 'device', type: 'button', onclick: () => { if (!d.usb) ip.value = d.ip; go(d.ip); } },
-        h('strong', {}, d.name || 'DriveRack PA2'), h('span', {}, d.usb ? 'USB' : `${d.ip}${d.version ? `  ·  firmware ${d.version}` : ''}`)));
+      li.replaceChildren(h('button', { class: 'device', type: 'button', onclick: () => { ip.value = d.ip; go(d.ip); } },
+        h('strong', {}, d.name || 'DriveRack PA2'), h('span', {}, `${d.ip}${d.version ? `  ·  firmware ${d.version}` : ''}`)));
     };
     const onDone = () => {
       transport.removeEventListener('device', onDev); transport.removeEventListener('discoverDone', onDone);
@@ -79,31 +78,37 @@ function connectScreen(message) {
     transport.addEventListener('discoverDone', onDone);
     transport.discover();
   }
-  // A PA2 this browser was allowed to use before is listed right away, bridge or not.
-  if (transport.usb) {
-    const onUsb = (e) => {
-      if (!e.detail.usb || found.querySelector('.usb')) return;
-      found.prepend(h('li', { class: 'usb' }, h('button', { class: 'device', type: 'button', onclick: () => go(USB_HOST) },
-        h('strong', {}, 'DriveRack PA2'), h('span', {}, 'USB'))));
-    };
-    transport.usb.addEventListener('device', onUsb);
-    transport.usb.discover();
-  }
 
   const form = h('form', { class: 'connect', onsubmit: (e) => { e.preventDefault(); go(ip.value.trim()); } },
     h('div', { class: 'brand' }, h('div', { class: 'logo', 'aria-hidden': 'true' }), h('h1', {}, 'openPA2'), h('p', {}, 'For the dbx DriveRack PA2')),
-    h('div', { class: 'scan' }, usbBtn ? h('div', { class: 'scan-btns' }, scanBtn, usbBtn) : scanBtn, found),
+    h('div', { class: 'scan' }, scanBtn, found),
     h('div', { class: 'manual' },
       h('label', { for: 'ip' }, 'IP address'), ip,
       h('label', { for: 'pw' }, 'Password'), pw,
       h('label', { class: 'check' }, remember, ' Remember password on this device'),
       h('button', { class: 'btn primary', type: 'submit' }, 'Connect')),
-    status, bridgeNote,
+    status, usbNote, bridgeNote,
     transport.kind !== 'demo' ? h('p', { class: 'hint' }, 'No PA2 nearby? ', h('a', { href: '?demo' }, 'Open the demo'), ' to try the interface with a simulated unit.') : null);
   $('#app').replaceChildren(form);
   if (transport.kind === 'demo') { ip.value = 'demo'; }
   else if (transport.kind === 'android' || transport.ws?.readyState === 1) scan();
   else transport.addEventListener?.('bridge', (e) => { if (e.detail && !found.children.length && $('.connect')) scan(); }, { once: true });
+}
+
+// The PA2's USB port is only for firmware updates: dbx gives it no control functionality, and on
+// hardware it stayed silent to every command (2026-12-21). Over USB it is a serial port, "PA2 USB Device"
+// (VID 0x1210, PID 0x0603). A browser only sees serial ports the user allowed before (Chrome/Edge), so this
+// note shows for those; it is a hint, never a requirement.
+let usbWatch = null;
+function watchUsbPa2(cb) {
+  if (!navigator.serial) return;
+  const check = () => navigator.serial.getPorts()
+    .then((ports) => cb(ports.some((p) => p.getInfo().usbVendorId === 0x1210)), () => {});
+  if (usbWatch) { navigator.serial.removeEventListener('connect', usbWatch); navigator.serial.removeEventListener('disconnect', usbWatch); }
+  usbWatch = () => setTimeout(check, 100);
+  navigator.serial.addEventListener('connect', usbWatch);
+  navigator.serial.addEventListener('disconnect', usbWatch);
+  check();
 }
 
 // ---------- main shell ----------
@@ -307,20 +312,7 @@ client.addEventListener('state', async (e) => {
 });
 client.addEventListener('authfail', () => { shown = false; connectScreen('The PA2 rejected that password. The default is “administrator”.'); });
 transport.addEventListener('closed', (e) => {
-  if (!shown && $('.connect')) {
-    const st = $('.status');
-    if (!st || client.state === 'failed' || !client.wantOpen) return;
-    // Over USB, show what the port said if it wasn't the control console, so it can be reported.
-    const heard = transport.onUsb && client.log.filter((l) => l.startsWith('< ')).slice(-2).map((l) => l.slice(2));
-    if (heard?.length) st.textContent = `The PA2’s USB port answered “${heard.join(' ⏎ ')}” but didn’t log in. Retrying…`;
-    else if (transport.onUsb && e.detail === 'closed') {
-      st.replaceChildren('The PA2’s USB port opened but stayed silent. Retrying… To look closer, ', h('a', { href: 'usb.html' }, 'open the USB console'), '.');
-    } else st.textContent = `Couldn’t reach the PA2 (${e.detail || 'no answer'}). Retrying…`;
-  }
-});
-transport.addEventListener('usbpick', () => {
-  client.disconnect();
-  const st = $('.status'); if (st) st.textContent = 'No USB device chosen. Plug the PA2 into this computer and pick “PA2 USB Device”.';
+  if (!shown && $('.connect')) { const st = $('.status'); if (st && client.state !== 'failed') st.textContent = `Couldn’t reach the PA2 (${e.detail || 'no answer'}). Retrying…`; }
 });
 
 // Keep the screen awake on Android while connected (the original app let the phone sleep mid-show).
