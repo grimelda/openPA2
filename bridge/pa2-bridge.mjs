@@ -8,6 +8,11 @@
 //   node bridge/pa2-bridge.mjs                # http://localhost:19280, this computer only; opens the browser
 //   node bridge/pa2-bridge.mjs --no-open      # don't open the browser
 //   node bridge/pa2-bridge.mjs --lan          # also reachable from phones/tablets on the same network
+//   node bridge/pa2-bridge.mjs --keep-running # don't stop after the last browser tab closes
+//
+// Starting a bridge while another one still holds the port replaces it. Without --lan, the bridge
+// stops by itself a minute after the last browser tab using it closes. On every stop it drops the
+// PA2's subscriptions and hangs up gently, as the app does.
 //   node bridge/pa2-bridge.mjs --allow-origin https://example.org      # let another hosted copy use this bridge
 import http from 'node:http';
 import net from 'node:net';
@@ -41,6 +46,14 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 // ---------- static files ----------
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  // A newer bridge on this computer asks this one to make way. The custom header keeps web pages out:
+  // a browser can't send it to another site without a CORS preflight, which this server never grants.
+  if (url.pathname === '/quit' && req.method === 'POST') {
+    if (req.headers['x-openpa2'] !== 'takeover' || !isLoopback(req.socket.remoteAddress)) { res.writeHead(403).end(); return; }
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('openpa2 bye');
+    shutdown('a new bridge was started, so this one is making way');
+    return;
+  }
   let p = decodeURIComponent(url.pathname);
   if (p.endsWith('/')) p += 'index.html';
   const send = (err, data) => {
@@ -81,6 +94,20 @@ server.on('upgrade', (req, sock) => {
   new Session(sock);
 });
 
+const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+const sessions = new Set();
+const hangingUp = new Set(); // PA2 sockets that were asked to close and haven't yet
+
+// Without --lan, stop a minute after the last tab closes: long enough for a reload or a laptop
+// waking from sleep to reconnect. With --lan an iPad going to sleep drops its tab, so keep running.
+const AUTO_STOP = HOST === '127.0.0.1' && !flag('--keep-running');
+let idleTimer = null;
+function sessionsChanged() {
+  clearTimeout(idleTimer);
+  if (!AUTO_STOP || sessions.size) return;
+  idleTimer = setTimeout(() => shutdown('no browser tab has used the bridge for a minute'), 60000);
+}
+
 function frame(op, payload) {
   const len = payload.length;
   const head = len < 126 ? Buffer.from([0x80 | op, len])
@@ -96,6 +123,8 @@ class Session {
     this.frag = [];
     this.tcp = null;
     this.alive = true;
+    this.subs = new Set(); // what this session has subscribed to on the PA2, to drop on hang-up
+    sessions.add(this); sessionsChanged();
     ws.on('data', (d) => this.onData(d));
     ws.on('close', () => this.end());
     ws.on('error', () => this.end());
@@ -137,7 +166,13 @@ class Session {
     let m; try { m = JSON.parse(text); } catch { return; }
     if (m.t === 'connect') this.connectTcp(String(m.host), Number(m.port) || PA2_PORT);
     else if (m.t === 'send') {
-      if (this.tcp && !this.tcp.destroyed) { if (verbose) console.log('>', m.line); this.tcp.write(String(m.line).replace(/[\r\n]/g, '') + '\n'); }
+      if (this.tcp && !this.tcp.destroyed) {
+        const line = String(m.line).replace(/[\r\n]/g, '');
+        if (verbose) console.log('>', line);
+        const sub = line.match(/^(sub|unsub) (.+)$/);
+        if (sub) this.subs[sub[1] === 'sub' ? 'add' : 'delete'](sub[2]);
+        this.tcp.write(line + '\n');
+      }
     } else if (m.t === 'close') this.closeTcp('closed by app');
     else if (m.t === 'discover') discover((dev) => this.post({ t: 'device', ...dev }), () => this.post({ t: 'discoverDone' }));
   }
@@ -146,6 +181,7 @@ class Session {
     this.closeTcp(null);
     const tcp = net.connect({ host, port });
     this.tcp = tcp;
+    this.subs.clear();
     let rest = '';
     tcp.setNoDelay(true);
     tcp.setKeepAlive(true, 5000);
@@ -167,17 +203,27 @@ class Session {
     tcp.on('close', () => done('connection closed'));
   }
 
-  // Hang up gently: send FIN and keep reading until the unit closes its side, rather than resetting
-  // the connection under it. destroy() only if it hasn't closed within a couple of seconds.
+  // Hang up gently: drop any subscriptions the app left behind (a closed tab doesn't get to), send
+  // FIN and keep reading until the unit closes its side, rather than resetting the connection under
+  // it. destroy() only if it hasn't closed within a couple of seconds.
   closeTcp(reason) {
     const t = this.tcp; this.tcp = null;
     if (!t) return;
     if (t.connecting) t.destroy();
-    else { t.end(); setTimeout(() => t.destroy(), 2000).unref(); }
+    else {
+      for (const p of this.subs) t.write(`unsub ${p}\n`);
+      t.end();
+      hangingUp.add(t); t.on('close', () => hangingUp.delete(t));
+      setTimeout(() => t.destroy(), 2000).unref();
+    }
+    this.subs.clear();
     if (reason) this.post({ t: 'closed', reason });
   }
 
-  end() { clearInterval(this.ping); this.closeTcp(null); }
+  end() {
+    clearInterval(this.ping); this.closeTcp(null);
+    if (sessions.delete(this)) sessionsChanged();
+  }
 }
 
 // ---------- discovery ----------
@@ -218,8 +264,60 @@ function discover(onDevice, onDone) {
   setTimeout(() => { try { sock.close(); } catch { /* closed */ } onDone(); }, 3000);
 }
 
-server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is already in use: is the bridge already running in another window?`);
+// ---------- starting and stopping ----------
+let stopping = false;
+function shutdown(why) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`\nStopping: ${why}.`);
+  server.close();
+  for (const s of [...sessions]) { s.closeTcp('bridge stopped'); s.ws.end(); s.end(); }
+  // Give the PA2 connections their gentle hang-up (at most 2 s), then go.
+  const t0 = Date.now();
+  const wait = () => (hangingUp.size && Date.now() - t0 < 2200 ? setTimeout(wait, 50) : process.exit(0));
+  wait();
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown({ SIGINT: 'Ctrl+C', SIGTERM: 'asked to stop', SIGHUP: 'window closed' }[sig]));
+
+// Another bridge has the port, most likely one left running in another window: ask it to make
+// way, wait for the port to free up, and start here instead.
+async function takeOver() {
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/quit`, { method: 'POST', headers: { 'x-openpa2': 'takeover' }, signal: AbortSignal.timeout(2000) });
+    if (r.ok && (await r.text()) === 'openpa2 bye') return true;
+  } catch { /* not an openPA2 bridge, or not answering */ }
+  // Bridges from before this version don't take the request: stop it by process, if it's ours.
+  if (process.platform === 'win32') return false;
+  return new Promise((resolve) => {
+    const ls = spawn('lsof', ['-nP', '-t', `-iTCP:${PORT}`, '-sTCP:LISTEN'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    ls.stdout.on('data', (d) => { out += d; });
+    ls.on('error', () => resolve(false));
+    ls.on('close', () => {
+      const pids = out.split(/\s+/).map(Number).filter((n) => n && n !== process.pid);
+      if (!pids.length) { resolve(false); return; }
+      const ps = spawn('ps', ['-o', 'command=', '-p', pids.join(',')], { stdio: ['ignore', 'pipe', 'ignore'] });
+      let cmds = '';
+      ps.stdout.on('data', (d) => { cmds += d; });
+      ps.on('error', () => resolve(false));
+      ps.on('close', () => {
+        if (!/node.*(pa2-bridge|openpa2)/i.test(cmds)) { resolve(false); return; }
+        for (const pid of pids) try { process.kill(pid, 'SIGTERM'); } catch { /* gone already */ }
+        resolve(true);
+      });
+    });
+  });
+}
+
+let tries = 0;
+server.on('error', async (e) => {
+  if (e.code === 'EADDRINUSE' && tries === 0) {
+    tries++;
+    console.log(`Port ${PORT} is in use; asking the bridge that has it to make way…`);
+    if (await takeOver()) { retryListen(); return; }
+    console.error(`Port ${PORT} is used by another program. Stop it, or start the bridge with --port ${PORT + 1}.`);
+  } else if (e.code === 'EADDRINUSE' && tries < 30) { tries++; setTimeout(retryListen, 200); return; }
+  else if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is still in use after asking the old bridge to stop. Close its window and try again.`);
   else console.error(e.message);
   process.exit(1);
 });
@@ -231,10 +329,13 @@ function openBrowser(url) {
   try { spawn(cmd, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser: the URL is printed */ }
 }
 
-server.listen(PORT, HOST, () => {
+function retryListen() { server.listen(PORT, HOST); }
+server.listen(PORT, HOST);
+server.on('listening', () => {
   const url = `http://localhost:${PORT}`;
   console.log(`openPA2 ${VERSION === 'dev' ? '' : VERSION + ' '}bridge running: open ${url}`);
-  if (!flag('--no-open')) openBrowser(url);
+  // After a takeover the app reconnects in its open tab by itself, so don't open a second one.
+  if (!flag('--no-open') && tries === 0) openBrowser(url);
   if (HOST === '0.0.0.0') {
     const ips = [];
     for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) ips.push(a.address);
@@ -248,6 +349,7 @@ server.listen(PORT, HOST, () => {
     console.log('  Keep this window open while you use the app. Ctrl+C stops the bridge.');
   } else {
     console.log('  Works offline: the whole app is served from this computer. Keep this window open; Ctrl+C stops it.');
+    if (AUTO_STOP) console.log('  It stops by itself a minute after you close the app (--keep-running to stay on).');
     console.log('  (add --lan to reach it from an iPad, phone or tablet on the same network)');
   }
 });
