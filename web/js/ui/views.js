@@ -293,32 +293,54 @@ export function outputView(scope, band, section) {
 // afs-plan.js works out which slot a notch goes to. Hand-placed notches are app-side writes to the
 // Band_N SVs; whether the PA2 keeps them is checked by reading them back.
 const AFS_SEL_KEY = 'pa2.afssel';
+let afsGainUnit = false; let afsGainProbed = false;
 const AFS_NEW = { gain: -9, q: 20 }; // a typical narrow feedback notch: about 1/14 octave
 export function afsView(scope) {
   const { client } = scope;
   const m = MODULES.afs;
   const st = m.filters.map(() => ({ freq: NaN, gain: NaN, q: NaN }));
-  let fixed = 0; let sel = -1; let warned = false;
+  let fixed = 0; let sel = -1;
   try { sel = parseInt(sessionStorage.getItem(AFS_SEL_KEY), 10); } catch { /* none */ }
   if (!(sel >= 0 && sel < 12)) sel = -1;
   const isFixed = (i) => isFixedSlot(i, fixed);
 
+  // Depth format: plain numbers ("-6.5") like every other gain, unless the PA2 turned that down and
+  // took "-6.5dB" instead (found by the probe in verify, remembered for the session).
+  const gainText = (g) => (afsGainUnit ? `${g.toFixed(1)}dB` : formatForDevice(g, 'db'));
+  const writeGain = (slot, g) => { sentGain[slot] = g; st[slot].gain = g; client.set(m.filters[slot].gain.path, gainText(g)); };
   const writeSlot = (w) => {
     const f = m.filters[w.slot];
     if (w.freq != null) { st[w.slot].freq = w.freq; client.set(f.freq.path, formatForDevice(w.freq, 'hz')); }
     if (w.q != null) { st[w.slot].q = w.q; client.set(f.q.path, formatForDevice(w.q, 'q')); }
-    sentGain[w.slot] = w.gain; st[w.slot].gain = w.gain; client.set(f.gain.path, formatForDevice(w.gain, 'db'));
+    writeGain(w.slot, w.gain);
   };
   const sentGain = [];
-  // After a hand-placed notch is written, check that the PA2 kept it (it reads every write back).
-  const verify = (slot) => setTimeout(() => {
-    if (warned || !scope.alive) return;
-    const g = st[slot].gain;
-    if (!Number.isFinite(g) || Math.abs(g - sentGain[slot]) > 0.6) {
-      warned = true;
-      toast(`The PA2 didn't keep filter ${slot + 1} (reads back ${formatDisplay(g, 'db')}). It may not accept hand-placed AFS notches; the output PEQ can cut narrow peaks instead.`, 'warn');
+  let afsOn = null;
+  const note = h('p', { class: 'hint warn afs-note', hidden: true });
+  // After a hand-placed notch is written, check that the PA2 kept its depth (every write is read
+  // back). Unused filters read "-" on the PA2; if the depth comes back "-", try once more with a dB
+  // suffix, then say what happened in a note that stays on the page.
+  const kept = (slot) => Number.isFinite(st[slot].gain) && Math.abs(st[slot].gain - sentGain[slot]) <= 0.6;
+  const vt = [];
+  const verify = (slot) => { clearTimeout(vt[slot]); vt[slot] = setTimeout(() => {
+    if (!scope.alive || kept(slot) || sentGain[slot] === 0) { if (scope.alive && kept(slot)) note.hidden = true; return; }
+    const want = sentGain[slot];
+    if (!afsGainUnit && !afsGainProbed) {
+      afsGainProbed = true; afsGainUnit = true;
+      writeGain(slot, want);
+      setTimeout(() => {
+        if (!scope.alive) return;
+        if (kept(slot)) { note.hidden = true; toast('The PA2 takes AFS depth with a dB unit; using that from now on.'); return; }
+        afsGainUnit = false; refused(slot);
+      }, 1800);
+      return;
     }
-  }, 1800);
+    refused(slot);
+  }, 1800); };
+  const refused = (slot) => {
+    note.hidden = false;
+    note.textContent = `The PA2 kept filter ${slot + 1}'s frequency and Q but not its depth (it reads back "${client.values.get(m.filters[slot].gain.path) ?? '?'}"), so the notch isn't active.${afsOn === false ? ' AFS is off: switch it on and try again, the PA2 may only accept depths while AFS runs.' : ' The PA2 seems to set AFS depths only by itself. For a fixed cut on a resonance, use a bell band in AutoEQ or an output PEQ (Q up to 16).'}`;
+  };
   const apply = (plan, okText) => {
     if (!plan.ok) { toast(plan.reason, 'warn'); return false; }
     if (plan.fixedCount !== fixed) { client.set(m.fixed.path, String(plan.fixedCount)); fixed = plan.fixedCount; }
@@ -342,7 +364,7 @@ export function afsView(scope) {
     onMove: (i, freq, gain) => {
       const f = m.filters[i];
       if (freq !== st[i].freq) { st[i].freq = freq; client.set(f.freq.path, formatForDevice(freq, 'hz')); }
-      if (gain !== st[i].gain) { st[i].gain = gain; sentGain[i] = gain; client.set(f.gain.path, formatForDevice(gain, 'db')); }
+      if (gain !== st[i].gain) { writeGain(i, gain); verify(i); }
       refresh();
     },
     onQ: (i, q) => { if (q !== st[i].q) { st[i].q = q; client.set(m.filters[i].q.path, formatForDevice(q, 'q')); refresh(); } },
@@ -423,7 +445,7 @@ export function afsView(scope) {
       h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, `Filter ${i + 1}`), kind,
         h('button', { class: 'btn ghost small', type: 'button', onclick: () => apply(planRemove(i)) }, 'Remove')),
       row('Frequency', fader(panelScope, f.freq, { compact: true })),
-      row('Depth', fader(panelScope, f.gain, { compact: true })),
+      row('Depth', fader(panelScope, f.gain, { compact: true, sender: (v) => { writeGain(i, v); verify(i); } })),
       row('Q', fader(panelScope, f.q, { compact: true }), bw),
       ...(fx ? [] : [h('p', { class: 'hint' }, 'Live: AFS may move or reuse this filter when it finds new feedback, and lifts it after the lift time when Live Lift is on.')]));
   }
@@ -433,6 +455,7 @@ export function afsView(scope) {
     scope.sub(f.gain.path, (v) => { st[i].gain = parseNumber(v, 'db'); refresh(); });
     scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); refresh(); });
   });
+  scope.sub(m.enable.path, (v) => { afsOn = /^on$/i.test(v); });
   scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); refresh(); });
   renderPanel();
 
@@ -440,6 +463,7 @@ export function afsView(scope) {
     h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),
     h('div', { class: 'xo-sticky' }, graph,
       h('div', { class: 'afs-addbar' }, addBtn, addKind, countEl),
+      note,
       chipsEl),
     panelEl,
     h('div', { class: 'controls' },
