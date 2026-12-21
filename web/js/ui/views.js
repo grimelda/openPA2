@@ -294,6 +294,11 @@ export function outputView(scope, band, section) {
 // Band_N SVs; whether the PA2 keeps them is checked by reading them back.
 const AFS_SEL_KEY = 'pa2.afssel';
 let afsGainUnit = false; let afsGainProbed = false;
+// Set once the PA2 has refused a hand-written depth in both formats (PA2 firmware 1.2.0.1 does: AFS
+// depths are set only by its own feedback detection). Remembered on this device; "Try again" clears it.
+const AFS_DEPTH_KEY = 'pa2.afsdepth';
+let afsDepthRefused = false;
+try { afsDepthRefused = localStorage.getItem(AFS_DEPTH_KEY) === 'refused'; } catch { /* default */ }
 const AFS_NEW = { gain: -9, q: 20 }; // a typical narrow feedback notch: about 1/14 octave
 export function afsView(scope) {
   const { client } = scope;
@@ -338,8 +343,29 @@ export function afsView(scope) {
     refused(slot);
   }, 1800); };
   const refused = (slot) => {
-    note.hidden = false;
-    note.textContent = `The PA2 kept filter ${slot + 1}'s frequency and Q but not its depth (it reads back "${client.values.get(m.filters[slot].gain.path) ?? '?'}"), so the notch isn't active.${afsOn === false ? ' AFS is off: switch it on and try again, the PA2 may only accept depths while AFS runs.' : ' The PA2 seems to set AFS depths only by itself. For a fixed cut on a resonance, use a bell band in AutoEQ or an output PEQ (Q up to 16).'}`;
+    if (afsOn === false) {
+      note.hidden = false;
+      note.replaceChildren(`The PA2 kept filter ${slot + 1}'s frequency and Q but not its depth, so the notch isn't active. AFS is off: switch it on and try again.`);
+      return;
+    }
+    afsDepthRefused = true;
+    try { localStorage.setItem(AFS_DEPTH_KEY, 'refused'); } catch { /* ignore */ }
+    showRefused();
+    renderPanel(); refresh();
+  };
+  // The PA2 won't take hand-set depths: say so once, on the page, and offer only what works (moving
+  // and re-Q'ing the notches AFS found).
+  const showRefused = () => {
+    note.hidden = !afsDepthRefused;
+    addBar.hidden = afsDepthRefused;
+    if (!afsDepthRefused) return;
+    note.replaceChildren(
+      'This PA2 sets AFS notch depths only by itself (it reads a hand-written depth back as "-"), so notches can’t be added here. You can still drag the notches AFS found to another frequency and change their Q. For your own cut on a resonance, use a bell band in AutoEQ or an output PEQ (Q up to 16). ',
+      h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
+        afsDepthRefused = false; afsGainProbed = false;
+        try { localStorage.removeItem(AFS_DEPTH_KEY); } catch { /* ignore */ }
+        showRefused(); renderPanel(); refresh();
+      } }, 'Try again'));
   };
   const apply = (plan, okText) => {
     if (!plan.ok) { toast(plan.reason, 'warn'); return false; }
@@ -364,11 +390,12 @@ export function afsView(scope) {
     onMove: (i, freq, gain) => {
       const f = m.filters[i];
       if (freq !== st[i].freq) { st[i].freq = freq; client.set(f.freq.path, formatForDevice(freq, 'hz')); }
-      if (gain !== st[i].gain) { writeGain(i, gain); verify(i); }
+      if (!afsDepthRefused && gain !== st[i].gain) { writeGain(i, gain); verify(i); }
       refresh();
     },
     onQ: (i, q) => { if (q !== st[i].q) { st[i].q = q; client.set(m.filters[i].q.path, formatForDevice(q, 'q')); refresh(); } },
-    onAdd: (freq, gain) => add(freq, gain, addFixed),
+    onAdd: (freq, gain) => { if (!afsDepthRefused) add(freq, gain, addFixed); },
+    canAdd: () => !afsDepthRefused,
   });
 
   // Add: new notches go in as fixed or live (the toggle also sets what a double-tap adds), at the
@@ -384,10 +411,12 @@ export function afsView(scope) {
         [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute('aria-checked', String(b === e.currentTarget)));
       },
     }, t)));
+  const addBar = h('span', { class: 'afs-addbar' });
   const addBtn = h('button', {
     class: 'btn', type: 'button', title: 'Add a notch at the RTA peak (or 1 kHz without a mic). Double-tap the graph to add one at a spot.',
     onclick: () => add(graph.rtaPeak() || 1000, AFS_NEW.gain, addFixed),
   }, '+ Add notch');
+  addBar.append(addBtn, addKind);
 
   const chipsEl = h('div', { class: 'afs-chips', role: 'tablist', 'aria-label': 'AFS notches' });
   const panelEl = h('div', { class: 'xo-panel afs-panel' });
@@ -416,6 +445,11 @@ export function afsView(scope) {
     try { sessionStorage.setItem(AFS_SEL_KEY, String(i)); } catch { /* ignore */ }
     renderPanel(); refresh();
   }
+  const depthText = (i) => {
+    const el = h('output', { class: 'afs-depth' });
+    panelScope.sub(m.filters[i].gain.path, (v) => { el.textContent = formatDisplay(parseNumber(v, 'db'), 'db'); });
+    return el;
+  };
   const panelKey = () => (sel < 0 || !isUsed(st[sel]) ? 'none' : `${sel}:${isFixed(sel)}`);
   function renderPanel() {
     panelScope?.dispose();
@@ -442,10 +476,13 @@ export function afsView(scope) {
     panelScope.sub(f.q.path, (v) => { const q = parseFloat(v); bw.textContent = Number.isFinite(q) ? `≈ 1/${Math.max(1, Math.round(1 / octavesOfQ(q)))} octave` : ''; });
     const row = (name, el, tools) => h('div', { class: 'xo-row' }, h('span', { class: 'xo-row-label' }, name), el, h('div', { class: 'xo-tools' }, tools));
     panelEl.replaceChildren(
-      h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, `Filter ${i + 1}`), kind,
-        h('button', { class: 'btn ghost small', type: 'button', onclick: () => apply(planRemove(i)) }, 'Remove')),
+      // Fixed/live switches and Remove write depths, which a refusing PA2 won't take.
+      h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, afsDepthRefused ? `Filter ${i + 1} · ${fx ? 'fixed' : 'live'}` : `Filter ${i + 1}`),
+        afsDepthRefused ? null : kind,
+        afsDepthRefused ? null : h('button', { class: 'btn ghost small', type: 'button', onclick: () => apply(planRemove(i)) }, 'Remove')),
       row('Frequency', fader(panelScope, f.freq, { compact: true })),
-      row('Depth', fader(panelScope, f.gain, { compact: true, sender: (v) => { writeGain(i, v); verify(i); } })),
+      afsDepthRefused ? row('Depth', depthText(i), h('span', { class: 'hint afs-bw' }, 'set by AFS'))
+        : row('Depth', fader(panelScope, f.gain, { compact: true, sender: (v) => { writeGain(i, v); verify(i); } })),
       row('Q', fader(panelScope, f.q, { compact: true }), bw),
       ...(fx ? [] : [h('p', { class: 'hint' }, 'Live: AFS may move or reuse this filter when it finds new feedback, and lifts it after the lift time when Live Lift is on.')]));
   }
@@ -456,13 +493,14 @@ export function afsView(scope) {
     scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); refresh(); });
   });
   scope.sub(m.enable.path, (v) => { afsOn = /^on$/i.test(v); });
+  showRefused();
   scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); refresh(); });
   renderPanel();
 
   return h('section', { class: 'editor afs' },
     h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),
     h('div', { class: 'xo-sticky' }, graph,
-      h('div', { class: 'afs-addbar' }, addBtn, addKind, countEl),
+      h('div', { class: 'afs-addbar' }, addBar, countEl),
       note,
       chipsEl),
     panelEl,

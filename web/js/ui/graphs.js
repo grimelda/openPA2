@@ -436,7 +436,7 @@ export function afsGraph(scope, opts) {
     const order = st.map((_, i) => i).filter((i) => used(st[i])).sort((a, b) => (a === sel) - (b === sel));
     if (!order.length) {
       ctx.font = '500 13px "Barlow", sans-serif'; ctx.fillStyle = css('--muted'); ctx.textAlign = 'center';
-      ctx.fillText('No notches. Double-tap the graph or use Add to place one.', w / 2, hh / 2); ctx.textAlign = 'start';
+      ctx.fillText(opts.canAdd?.() === false ? 'No notches. AFS places them when it hears feedback.' : 'No notches. Double-tap the graph or use Add to place one.', w / 2, hh / 2); ctx.textAlign = 'start';
     }
     // Curves first, then the summed response, then handles on top.
     for (const i of order) {
@@ -539,7 +539,7 @@ export function afsGraph(scope, opts) {
     const now = Date.now();
     if (lastTap && now - lastTap.t < 450 && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < 30) {
       lastTap = null;
-      opts.onAdd(snapF(fOf(pt.x, pt.w)), Math.round(Math.max(-AFS_RANGE, Math.min(-3, dbOf(pt.y, pt.h))) * 2) / 2);
+      if (opts.canAdd?.() !== false) opts.onAdd(snapF(fOf(pt.x, pt.w)), Math.round(Math.max(-AFS_RANGE, Math.min(-3, dbOf(pt.y, pt.h))) * 2) / 2);
       return;
     }
     lastTap = { t: now, x: pt.x, y: pt.y };

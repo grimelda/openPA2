@@ -326,6 +326,8 @@ select { width: auto; }
 .afs-panel-head .chip-n { font: 700 16px var(--cond); color: var(--band); margin-right: auto; }
 .afs-panel-head .seg > * { min-height: 32px; padding: 4px 12px; }
 .afs-bw { margin: 0; white-space: nowrap; }
+.afs-depth { font: 600 16px var(--cond); font-variant-numeric: tabular-nums; }
+.afs-note .btn { margin-left: 6px; }
 .band-tabs .field-label { margin-right: 6px; }
 .peq-band { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 18px 26px; align-items: end; }
 
