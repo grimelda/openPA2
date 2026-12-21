@@ -101,11 +101,9 @@ From a clone of this repository, `node bridge/pa2-bridge.mjs` does the same usin
 `npm run standalone` builds `dist/openpa2.mjs`. If you host `web/` somewhere else, start the bridge with
 `--allow-origin https://your.host` so that page may use it.
 
-## USB (Chrome or Edge on a computer)
+## USB
 
-Plug the PA2's USB port into the computer, open the app (the [hosted page](https://grimelda.github.io/openPA2/) or the bridge) in Chrome or Edge, and press **Connect over USB**, then pick **PA2 USB Device**. The browser talks to the unit itself through Web Serial, so no bridge is needed. After the first time it reconnects by itself, also after re-plugging. Safari and Firefox have no Web Serial.
-
-dbx only documents the USB port for firmware updates, so this is experimental: if the unit doesn't log in, the connect screen shows what the port said. The **USB console** (`usb.html`, linked from the connect screen when the port stays silent) shows every byte the port sends, lets you change DTR/RTS, baud and line endings, and has a **Run the probe** button that tries the likely combinations. Add `?usbany` to the address to list every serial port in the picker.
+The PA2's USB port can't control the unit: dbx made it for firmware updates only, and on our unit it stayed silent to every command. Connect by network cable or Wi-Fi. If Chrome or Edge was ever allowed to see the PA2 over USB, the connect screen says so when it's plugged in.
 
 ## iPad or iPhone (Safari)
 
