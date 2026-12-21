@@ -66,9 +66,10 @@ while you move a fader. This rewrite changes the connection handling:
 7. **Keeps the screen on** while connected (Android), and re-checks the link as soon as the app comes back to the foreground.
 8. **Clear errors.** A wrong password is reported once instead of looping; an unreachable unit says so.
 
-## Using it on a laptop
+## Bridge using node: required for use on a laptop
+Node.js is required `brew install node`
 
-Browsers can't open the PA2's TCP port themselves, so a tiny bridge (Node.js 18+, no dependencies) relays it:
+Browsers can't open the PA2's TCP port themselves, so a tiny bridge (Node.js 18+, no dependencies), ran from your local git relays it:
 
 ```sh
 node bridge/pa2-bridge.mjs          # then open http://localhost:19280
