@@ -280,33 +280,61 @@ function shutdown(why) {
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => shutdown({ SIGINT: 'Ctrl+C', SIGTERM: 'asked to stop', SIGHUP: 'window closed' }[sig]));
 
 // Another bridge has the port, most likely one left running in another window: ask it to make
-// way, wait for the port to free up, and start here instead.
-async function takeOver() {
+// way, and if it doesn't (it's from before this version, or it was suspended with Ctrl+Z, which
+// keeps the port and ignores everything until resumed), stop its process. Only node processes
+// running this bridge are touched.
+const run = (cmd, a) => new Promise((resolve) => {
+  let out = '';
   try {
-    const r = await fetch(`http://127.0.0.1:${PORT}/quit`, { method: 'POST', headers: { 'x-openpa2': 'takeover' }, signal: AbortSignal.timeout(2000) });
-    if (r.ok && (await r.text()) === 'openpa2 bye') return true;
-  } catch { /* not an openPA2 bridge, or not answering */ }
-  // Bridges from before this version don't take the request: stop it by process, if it's ours.
-  if (process.platform === 'win32') return false;
-  return new Promise((resolve) => {
-    const ls = spawn('lsof', ['-nP', '-t', `-iTCP:${PORT}`, '-sTCP:LISTEN'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    ls.stdout.on('data', (d) => { out += d; });
-    ls.on('error', () => resolve(false));
-    ls.on('close', () => {
-      const pids = out.split(/\s+/).map(Number).filter((n) => n && n !== process.pid);
-      if (!pids.length) { resolve(false); return; }
-      const ps = spawn('ps', ['-o', 'command=', '-p', pids.join(',')], { stdio: ['ignore', 'pipe', 'ignore'] });
-      let cmds = '';
-      ps.stdout.on('data', (d) => { cmds += d; });
-      ps.on('error', () => resolve(false));
-      ps.on('close', () => {
-        if (!/node.*(pa2-bridge|openpa2)/i.test(cmds)) { resolve(false); return; }
-        for (const pid of pids) try { process.kill(pid, 'SIGTERM'); } catch { /* gone already */ }
-        resolve(true);
-      });
-    });
-  });
+    const c = spawn(cmd, a, { stdio: ['ignore', 'pipe', 'ignore'] });
+    c.stdout.on('data', (d) => { out += d; });
+    c.on('error', () => resolve(''));
+    c.on('close', () => resolve(out));
+  } catch { resolve(''); }
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const portFree = () => new Promise((resolve) => {
+  const probe = net.createServer().once('error', () => resolve(false)).once('listening', () => probe.close(() => resolve(true)));
+  probe.listen(PORT, HOST);
+});
+async function waitFree(ms) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if (await portFree()) return true;
+  return portFree();
+}
+
+async function bridgePids() {
+  if (process.platform === 'win32') {
+    const out = await run('netstat', ['-ano', '-p', 'TCP']);
+    const pids = [...out.matchAll(new RegExp(`:${PORT}\\s+\\S+\\s+LISTENING\\s+(\\d+)`, 'g'))].map((m) => Number(m[1]));
+    const ok = [];
+    for (const pid of new Set(pids)) {
+      const cmd = await run('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]);
+      if (/node.*(pa2-bridge|openpa2)/i.test(cmd)) ok.push(pid);
+    }
+    return ok;
+  }
+  const pids = (await run('lsof', ['-nP', '-t', `-iTCP:${PORT}`, '-sTCP:LISTEN'])).split(/\s+/).map(Number).filter((n) => n && n !== process.pid);
+  const ok = [];
+  for (const pid of new Set(pids)) if (/node.*(pa2-bridge|openpa2)/i.test(await run('ps', ['-o', 'command=', '-p', String(pid)]))) ok.push(pid);
+  return ok;
+}
+
+const signal = (pids, sig) => { for (const pid of pids) try { process.kill(pid, sig); } catch { /* gone, or not ours */ } };
+
+async function takeOver() {
+  // 1. Ask nicely: a current bridge unsubscribes from the PA2, hangs up and exits.
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/quit`, { method: 'POST', headers: { 'x-openpa2': 'takeover' }, signal: AbortSignal.timeout(1500) });
+    if (r.ok && (await r.text()) === 'openpa2 bye' && await waitFree(4000)) return 'ok';
+  } catch { /* older bridge, suspended, or not a bridge */ }
+  // 2. Stop it by process: wake it if suspended, then ask it to terminate (a current bridge still
+  //    hangs up cleanly on SIGTERM), and force it if it's still there.
+  const pids = await bridgePids();
+  if (!pids.length) return (await portFree()) ? 'ok' : 'other';
+  console.log(`  stopping the old bridge (process ${pids.join(', ')})`);
+  if (process.platform !== 'win32') { signal(pids, 'SIGCONT'); signal(pids, 'SIGTERM'); if (await waitFree(3000)) return 'ok'; }
+  signal(pids, 'SIGKILL'); // on Windows this is the only way, and it is immediate
+  return (await waitFree(3000)) ? 'ok' : 'stuck';
 }
 
 let tries = 0;
@@ -314,20 +342,15 @@ server.on('error', async (e) => {
   if (e.code === 'EADDRINUSE' && tries === 0) {
     tries++;
     console.log(`Port ${PORT} is in use; asking the bridge that has it to make way…`);
-    if (await takeOver()) { retryListen(); return; }
-    console.error(`Port ${PORT} is used by another program. Stop it, or start the bridge with --port ${PORT + 1}.`);
-  } else if (e.code === 'EADDRINUSE' && tries < 30) { tries++; setTimeout(retryListen, 200); return; }
-  else if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is still in use after asking the old bridge to stop. Close its window and try again.`);
+    const r = await takeOver();
+    if (r === 'ok') { retryListen(); return; }
+    if (r === 'other') console.error(`Port ${PORT} is used by another program, not a PA2 bridge. Stop it, or start the bridge with --port ${PORT + 1}.`);
+    else console.error(`The old bridge wouldn't stop (it may belong to another user). Restart the computer, or start this one with --port ${PORT + 1}.`);
+  } else if (e.code === 'EADDRINUSE' && tries < 10) { tries++; setTimeout(retryListen, 300); return; }
+  else if (e.code === 'EADDRINUSE') console.error(`Port ${PORT} is still in use. Start the bridge with --port ${PORT + 1}.`);
   else console.error(e.message);
   process.exit(1);
 });
-
-// Open the app in the default browser, so starting the bridge is the only step.
-function openBrowser(url) {
-  const [cmd, a] = process.platform === 'darwin' ? ['open', [url]]
-    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-  try { spawn(cmd, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser: the URL is printed */ }
-}
 
 function retryListen() { server.listen(PORT, HOST); }
 server.listen(PORT, HOST);
