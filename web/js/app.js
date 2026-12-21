@@ -118,7 +118,7 @@ function shell() {
     h('div', { class: 'who' }, name, preset),
     h('nav', { class: 'tools' },
       h('a', { href: '#/presets' }, 'Presets'), h('a', { href: '#/rta' }, 'RTA'), h('a', { href: '#/device' }, 'Device'), h('a', { href: '#/log' }, 'Log'),
-      h('button', { class: 'btn ghost small', type: 'button', onclick: () => { client.disconnect(); connectScreen(); } }, 'Disconnect')),
+      h('button', { class: 'btn ghost small', type: 'button', onclick: () => { viewScope?.dispose(); shellScope?.dispose(); viewScope = shellScope = null; client.disconnect(); connectScreen(); } }, 'Disconnect')),
     pill);
 
   // Signal-flow strip: the PA2's processing chain left to right, each block lit when engaged.

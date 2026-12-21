@@ -8,8 +8,8 @@ const KEEPALIVE_MS = 5000; // same poll interval as the original RemoteConnectio
 const DEAD_MS = 12000; // no traffic for this long = half-open socket, reconnect
 const LOGIN_TIMEOUT_MS = 6000;
 const SEND_INTERVAL_MS = 8; // pacing between lines so the unit's input buffer is never flooded
-const WRITE_HOLD_MS = 600;
-const HELD_WRITE_MAX_AGE_MS = 30000; // offline writes older than this are dropped on reconnect // ignore device echoes for a path this long after a local write
+const WRITE_HOLD_MS = 600; // ignore device echoes for a path this long after a local write
+const HELD_WRITE_MAX_AGE_MS = 30000; // offline writes older than this are dropped on reconnect
 
 export class PA2Client extends EventTarget {
   constructor(transport) {
@@ -34,15 +34,28 @@ export class PA2Client extends EventTarget {
   connect(host, password = 'administrator', port = PA2_PORT) {
     this.host = host; this.port = port; this.password = password;
     this.wantOpen = true; this.attempt = 0;
+    clearTimeout(this.byeTimer); this.closing = false; this.queue = [];
     this.openNow();
   }
 
+  // Say goodbye before hanging up: drop every subscription, so the unit has stopped streaming
+  // meters when the socket closes, then close once those lines (and any last write) are sent.
   disconnect() {
     this.wantOpen = false;
-    clearTimeout(this.retryTimer); this.stopTimers();
-    this.t.close();
+    clearTimeout(this.retryTimer); clearTimeout(this.loginTimer); clearTimeout(this.helloTimer); clearInterval(this.keepTimer);
+    if (this.state === 'ready') {
+      for (const [p, v] of this.pendingWrites) this.queue.push(cmd.set(p, v));
+      for (const p of this.subs.keys()) this.queue.push(cmd.unsub(p));
+    }
+    this.pendingWrites.clear(); this.subs.clear();
     this.setState('idle');
+    this.closing = true;
+    this.pump();
+    clearTimeout(this.byeTimer);
+    this.byeTimer = setTimeout(() => this.hangUp(), 2000); // in case the queue never drains (background tab)
   }
+
+  hangUp() { this.closing = false; clearTimeout(this.byeTimer); this.t.close(); }
 
   openNow() {
     clearTimeout(this.retryTimer);
@@ -172,7 +185,7 @@ export class PA2Client extends EventTarget {
         this.pendingWrites.delete(path);
         line = cmd.set(path, value);
       }
-      if (line === undefined) return;
+      if (line === undefined) { if (this.closing) this.hangUp(); return; }
       this.trace('>', line);
       this.t.send(line);
       this.pumpTimer = setTimeout(step, SEND_INTERVAL_MS);

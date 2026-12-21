@@ -105,7 +105,7 @@ final class NativeBridge {
                     BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1), 16384);
                     String line;
                     while ((line = in.readLine()) != null) {
-                        if (gen != generation) return;
+                        if (gen != generation) continue; // hanging up: drain until the unit closes its side
                         if (!line.isEmpty()) emitLine(line);
                     }
                     if (gen == generation) closed("connection closed");
@@ -135,18 +135,34 @@ final class NativeBridge {
         });
     }
 
-    private void close(String reason) {
-        boolean wasOpen = socket != null;
-        closeQuietly();
-        generation++;
-        if (wasOpen) closed(reason);
+    // Runs on the writer thread, after every line the app queued before it (its unsubscribes).
+    private void close(final String reason) {
+        final int gen = generation;
+        writer.execute(new Runnable() {
+            public void run() {
+                if (gen != generation) return; // a newer connection replaced this one
+                boolean wasOpen = socket != null;
+                generation++;
+                closeQuietly();
+                if (wasOpen) closed(reason);
+            }
+        });
     }
 
+    // Hang up gently: send FIN and let the reader drain until the unit closes its side (closed for good after 2 s),
+    // rather than resetting the connection under it.
     private void closeQuietly() {
-        Socket s = socket;
+        final Socket s = socket;
         socket = null;
         out = null;
-        if (s != null) try { s.close(); } catch (IOException ignored) { }
+        if (s == null) return;
+        try { s.shutdownOutput(); } catch (IOException ignored) { }
+        worker.execute(new Runnable() {
+            public void run() {
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+                try { s.close(); } catch (IOException ignored) { }
+            }
+        });
     }
 
     private void closed(String reason) {
@@ -157,7 +173,8 @@ final class NativeBridge {
 
     void shutdown() {
         generation++;
-        closeQuietly();
+        Socket s = socket;
+        if (s != null) try { s.close(); } catch (IOException ignored) { }
         writer.shutdownNow();
         worker.shutdownNow();
     }

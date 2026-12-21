@@ -100,6 +100,19 @@ try {
   await new Promise((r) => setTimeout(r, 900));
   await wait(() => c.values.get(thr) === '-7.0dB', 3000);
   console.log('offline write replayed ok');
+  // disconnect says goodbye: every subscription is dropped before the socket closes
+  const sent = [];
+  const t = c.t; const tSend = t.send.bind(t); const tClose = t.close.bind(t);
+  t.send = (l) => { sent.push(l); tSend(l); };
+  t.close = () => { sent.push('CLOSE'); tClose(); };
+  const t0 = Date.now();
+  c.disconnect();
+  await wait(() => sent.includes('CLOSE'));
+  assert.ok(Date.now() - t0 < 1000, 'closed once the queue drained, not by the fallback timer');
+  assert.ok(sent.includes(`unsub "${thr}"`) && sent.indexOf(`unsub "${thr}"`) < sent.indexOf('CLOSE'));
+  assert.equal(c.subs.size, 0);
+  console.log('disconnect unsubscribes first ok:', sent.length - 1, 'lines then close');
+  t.send = tSend; t.close = tClose;
   // wrong password is reported, no retry loop
   const c2 = new PA2Client(new TcpTransport());
   let fail = false; c2.addEventListener('authfail', () => { fail = true; });

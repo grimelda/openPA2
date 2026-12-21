@@ -152,6 +152,7 @@ class Session {
     tcp.setTimeout(6000, () => { if (tcp.connecting) tcp.destroy(new Error('connect timed out')); });
     tcp.on('connect', () => { tcp.setTimeout(0); console.log(`connected to PA2 at ${host}:${port}`); this.post({ t: 'open' }); });
     tcp.on('data', (d) => {
+      if (this.tcp !== tcp) return; // hanging up: drain what the unit still sends, pass none of it on
       const parts = (rest + d.toString('latin1')).split(/\r?\n/);
       rest = parts.pop();
       if (rest.length > 1 << 20) rest = '';
@@ -166,9 +167,14 @@ class Session {
     tcp.on('close', () => done('connection closed'));
   }
 
+  // Hang up gently: send FIN and keep reading until the unit closes its side, rather than resetting
+  // the connection under it. destroy() only if it hasn't closed within a couple of seconds.
   closeTcp(reason) {
     const t = this.tcp; this.tcp = null;
-    if (t) { t.destroy(); if (reason) this.post({ t: 'closed', reason }); }
+    if (!t) return;
+    if (t.connecting) t.destroy();
+    else { t.end(); setTimeout(() => t.destroy(), 2000).unref(); }
+    if (reason) this.post({ t: 'closed', reason });
   }
 
   end() { clearInterval(this.ping); this.closeTcp(null); }
