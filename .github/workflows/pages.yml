@@ -2,7 +2,7 @@ name: Web app (GitHub Pages)
 on:
   push:
     branches: [main]
-    paths: ['web/**', '.github/workflows/pages.yml']
+    paths: ['web/**', 'bridge/**', 'tools/build-standalone.mjs', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,8 @@ jobs:
       - run: npm test
       - name: Stamp files with the commit, so browsers load the new version
         run: cp -r web _site && node tools/stamp-version.mjs _site "${GITHUB_SHA::7}"
+      - name: Single-file laptop bridge with the app inside (served as openpa2.mjs)
+        run: node tools/build-standalone.mjs _site _site/openpa2.mjs "${GITHUB_SHA::7}" && node --check _site/openpa2.mjs
       - uses: actions/upload-pages-artifact@v3
         with: { path: _site }
       - id: d

@@ -1,10 +1,11 @@
 // Editor views, one per processing block.
-import { MODULES, BANDS, GEQ_BANDS, DEVICE } from '../catalog.js';
+import { MODULES, BANDS, GEQ_BANDS, DEVICE, isPresetModified } from '../catalog.js';
 import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
 import { isUsed, isFixedSlot, planAdd, planRemove, planSetFixed, octavesOfQ } from '../afs-plan.js';
+import { planReorder, pickScratch, runReorder } from '../preset-order.js';
 import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
@@ -705,35 +706,189 @@ function copyText(text) {
 export function presetsView(scope, { currentPath, modifiedPath }) {
   const p = MODULES.presets;
   const list = h('ol', { class: 'presets' });
-  const rows = [];
-  let current = null;
+  const names = new Array(p.count).fill('…');
+  let current = null; let modified = false;
+  let order = null; // while arranging: order[s - 1] = old slot shown in slot s
+  let running = false;
   for (let i = 1; i <= p.count; i++) {
-    const name = h('span', { class: 'pr-name' }, '…');
-    const row = h('li', { class: 'pr-row', 'data-id': i },
-      h('span', { class: 'pr-num' }, String(i)), name,
-      h('button', { class: 'btn small', type: 'button', onclick: () => recall(i, name.textContent) }, 'Recall'),
-      i > 1 ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => store(i, name.textContent) }, 'Store here') : null);
-    rows.push({ row, name });
-    list.append(row);
     // Fetch names with a one-shot get (75 subscriptions would be wasteful).
     const path = p.name(i);
-    const l = (e) => { if (e.detail.path === path) name.textContent = e.detail.value || '(empty)'; };
-    scope.on(scope.client, 'value', l);
-    if (scope.client.values.has(path)) name.textContent = scope.client.values.get(path);
+    if (scope.client.values.has(path)) names[i - 1] = scope.client.values.get(path) || '(empty)';
     scope.client.get(path);
   }
-  const mark = () => rows.forEach((r, i) => r.row.classList.toggle('current', String(i + 1) === String(current)));
+  scope.on(scope.client, 'value', (e) => {
+    const m = e.detail.path.match(/\\Name_(\d+)$/);
+    if (!m || !e.detail.path.startsWith(p.name(1).replace(/Name_1$/, ''))) return;
+    names[m[1] - 1] = e.detail.value || '(empty)';
+    if (!running) render();
+  });
+
   const status = h('p', { class: 'hint' });
-  scope.sub(currentPath, (v) => { current = parseInt(v, 10); mark(); });
-  scope.sub(modifiedPath, (v) => { status.textContent = /chang|^1$|true|yes/i.test(v) ? 'The current settings differ from the stored preset.' : ''; });
+  const arrangeBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => startArrange() }, 'Reorder');
+  const bar = h('div', { class: 'pr-bar', hidden: true });
+
+  function render() {
+    const rows = [];
+    for (let s = 1; s <= p.count; s++) {
+      const src = order ? order[s - 1] : s;
+      const moved = order && src !== s;
+      const nm = names[src - 1];
+      const row = h('li', { class: `pr-row${!order && String(s) === String(current) ? ' current' : ''}${moved ? ' moved' : ''}`, 'data-slot': s },
+        order ? h('span', { class: 'pr-grip', tabindex: '0', role: 'button', 'aria-label': `Move ${nm}. Drag, or use the arrow keys.`, title: 'Drag to move' }, '⠿') : null,
+        h('span', { class: 'pr-num' }, String(s)),
+        h('span', { class: 'pr-name' }, nm, moved ? h('small', { class: 'pr-from' }, ` from ${src}`) : null),
+        order ? null : h('button', { class: 'btn small', type: 'button', onclick: () => recall(s, nm) }, 'Recall'),
+        order ? null : h('button', { class: 'btn ghost small', type: 'button', onclick: () => store(s, nm) }, 'Store here'));
+      rows.push(row);
+    }
+    list.replaceChildren(...rows);
+    list.classList.toggle('arranging', !!order);
+    if (order) renderBar();
+  }
+
+  // ----- arranging -----
+  function startArrange() {
+    order = names.map((_, i) => i + 1);
+    arrangeBtn.hidden = true; bar.hidden = false;
+    render();
+  }
+  function stopArrange() { order = null; arrangeBtn.hidden = false; bar.hidden = true; render(); }
+  function move(from, to) {
+    to = Math.max(1, Math.min(p.count, to));
+    if (from === to) return;
+    const [v] = order.splice(from - 1, 1);
+    order.splice(to - 1, 0, v);
+    render();
+  }
+  function renderBar() {
+    const moved = order.filter((v, i) => v !== i + 1).length;
+    const scratch = pickScratch(order, names);
+    const steps = moved && scratch ? planReorder(order, names, scratch) : [];
+    bar.replaceChildren(
+      h('span', { class: 'hint' }, moved
+        ? `${moved} slot${moved > 1 ? 's' : ''} change. Writing this takes ${steps.length} recall-and-store steps and overwrites slot ${scratch} (“${names[scratch - 1]}”) as scratch space.`
+        : 'Drag presets into the order you want.'),
+      h('span', { class: 'pr-actions' },
+        h('button', { class: 'btn ghost small', type: 'button', onclick: stopArrange }, 'Cancel'),
+        h('button', { class: 'btn primary small', type: 'button', disabled: !steps.length, onclick: () => apply(steps, scratch) }, 'Write order')));
+  }
+  async function apply(steps, scratch) {
+    if (!confirm(`Write the new order to the PA2?\n\nEach step recalls a preset, so the sound changes ${steps.length} times while it runs. Don’t do this during a show.\n\nSlot ${scratch} “${names[scratch - 1]}” is overwritten.${modified ? '\n\nThe unit has unsaved changes. They are lost.' : ''}`)) return;
+    const before = current; const newOrder = order.slice();
+    running = true;
+    let stop = false;
+    const prog = h('span', { class: 'hint' });
+    bar.replaceChildren(prog, h('button', { class: 'btn ghost small', type: 'button', onclick: () => { stop = true; } }, 'Stop'));
+    const res = await runReorder(scope.client, steps, {
+      isCancelled: () => stop,
+      onStep: (i, st) => { prog.textContent = `Step ${i + 1} of ${steps.length}: preset ${st.from} → slot ${st.to}…`; },
+    });
+    running = false;
+    // Bring back what was playing, now at its new slot.
+    const back = before ? newOrder.indexOf(before) + 1 : 0;
+    if (res.ok && back) scope.client.trigger(p.recall, String(back));
+    for (let i = 1; i <= p.count; i++) scope.client.get(p.name(i));
+    stopArrange();
+    if (res.ok) toast(`Presets reordered.${back ? ` Preset ${back} is loaded.` : ''}`);
+    else status.textContent = `Reorder stopped after ${res.done} of ${steps.length} steps: ${res.error} Check the list below; slot ${scratch} may hold a parked preset.`;
+  }
+
+  // Drag with a pointer (mouse or touch), or the arrow keys on a focused grip.
+  list.addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.pr-grip');
+    if (!grip || !order) return;
+    e.preventDefault();
+    let from = +grip.closest('.pr-row').dataset.slot;
+    list.querySelector(`[data-slot="${from}"]`)?.classList.add('dragging');
+    const onMove = (ev) => {
+      // Scroll the page when dragging near the top or bottom edge, so far slots can be reached.
+      if (ev.clientY < 70) window.scrollBy(0, -24); else if (ev.clientY > window.innerHeight - 70) window.scrollBy(0, 24);
+      const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.pr-row');
+      if (!over || !list.contains(over)) return;
+      const to = +over.dataset.slot;
+      if (to === from) return;
+      move(from, to); from = to;
+      list.querySelector(`[data-slot="${from}"]`)?.classList.add('dragging');
+    };
+    const onUp = () => { document.removeEventListener('pointermove', onMove); document.removeEventListener('pointerup', onUp); list.querySelector('.dragging')?.classList.remove('dragging'); };
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+  });
+  list.addEventListener('keydown', (e) => {
+    const grip = e.target.closest('.pr-grip');
+    if (!grip || !order || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    const from = +grip.closest('.pr-row').dataset.slot;
+    const to = from + (e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1);
+    move(from, to);
+    list.querySelector(`[data-slot="${Math.max(1, Math.min(p.count, to))}"] .pr-grip`)?.focus();
+  });
+
+  scope.sub(currentPath, (v) => { current = parseInt(v, 10); if (!running) render(); });
+  scope.sub(modifiedPath, (v) => { modified = isPresetModified(v); status.textContent = modified ? 'The current settings differ from the stored preset.' : ''; });
   function recall(i, n) { if (confirm(`Recall preset ${i} “${n}”? Unsaved changes on the unit are lost.`)) scope.client.set(p.recall, String(i)); }
   function store(i, n) {
-    const nm = prompt(`Store the current settings in slot ${i}. Name:`, n && n !== '(empty)' ? n : '');
+    const nm = prompt(`Store the current settings in slot ${i}, replacing “${n}”. Name:`, n && n !== '(empty)' ? n : '');
     if (nm == null) return;
     scope.client.set(p.name(i), nm.slice(0, 16));
     scope.client.set(p.store, String(i));
   }
-  return panel('Presets', null, status, h('p', { class: 'hint' }, 'Preset 1 is the factory preset and is read-only.'), list);
+  render();
+  return panel('Presets', [arrangeBtn], status, bar, list);
+}
+
+// ---------- Device settings ----------
+export function deviceView(scope, { host }) {
+  const name = h('input', { type: 'text', maxlength: '16', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Device name' });
+  const note = h('p', { class: 'hint' });
+  let sent = null;
+  scope.sub(DEVICE.deviceName, (v) => {
+    if (document.activeElement !== name) name.value = v;
+    if (sent != null && v !== sent) note.textContent = `The PA2 kept “${v}”, not “${sent}”.`;
+  });
+  const save = () => {
+    const v = name.value.trim().slice(0, 16);
+    if (!v) { name.value = scope.client.values.get(DEVICE.deviceName) || ''; return; }
+    sent = v; note.textContent = '';
+    scope.client.set(DEVICE.deviceName, v);
+    toast('Name sent to the PA2.');
+  };
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); name.blur(); } });
+
+  const info = h('dl', { class: 'kv' });
+  const row = (label, path, fallback = '') => {
+    const dd = h('dd', {}, fallback || '…');
+    info.append(h('dt', {}, label), dd);
+    if (path) { scope.sub(path, (v) => { dd.textContent = v || fallback || '—'; }); scope.client.get(path); }
+  };
+  row('Address', null, host || '—');
+  row('Model', DEVICE.model);
+  row('Firmware', DEVICE.version);
+  row('Hardware', DEVICE.hwVersion);
+  row('Output setup', DEVICE.outputFormat);
+
+  // Everything the unit lists under its node settings, read-only, to find settings the app doesn't cover yet.
+  const all = h('dl', { class: 'kv raw' });
+  const listBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
+    all.replaceChildren(); listBtn.disabled = true;
+    const roots = ['\\\\Node\\SV', '\\\\Node\\Settings\\SV'];
+    let left = roots.length;
+    const done = () => { if (--left <= 0) { scope.client.removeEventListener('list', onList); listBtn.disabled = false; if (!all.children.length) all.append(h('dd', {}, 'The PA2 listed nothing.')); } };
+    const onList = (e) => {
+      if (!roots.includes(e.detail.path)) return;
+      for (const [k, v] of Object.entries(e.detail.items)) all.append(h('dt', {}, `${e.detail.path.replace(/^\\\\/, '')}\\${k}`), h('dd', {}, v));
+      done();
+    };
+    scope.on(scope.client, 'list', onList);
+    for (const r of roots) scope.client.ls(r);
+    setTimeout(() => { if (left > 0) { left = 0; done(); } }, 3000);
+  } }, 'List all unit settings');
+
+  return panel('Device', null,
+    h('div', { class: 'row dev-name-row' }, h('label', {}, 'Name'), name, h('button', { class: 'btn small', type: 'button', onclick: save }, 'Save')),
+    note, info,
+    h('div', { class: 'row' }, listBtn, h('span', { class: 'hint' }, 'Read-only dump of the unit’s own settings, as it reports them.')),
+    all);
 }
 
 // ---------- Session log / console ----------

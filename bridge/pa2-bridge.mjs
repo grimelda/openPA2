@@ -2,7 +2,11 @@
 // PA2 bridge: serves the web app and relays a WebSocket to the PA2's TCP port 19272,
 // plus UDP broadcast discovery. Zero dependencies; Node 18+.
 //
-//   node bridge/pa2-bridge.mjs                # http://localhost:19280, this computer only
+// The single-file download (openpa2.mjs, made by tools/build-standalone.mjs) is this file with the
+// whole web app embedded, so it runs from anywhere and needs no internet.
+//
+//   node bridge/pa2-bridge.mjs                # http://localhost:19280, this computer only; opens the browser
+//   node bridge/pa2-bridge.mjs --no-open      # don't open the browser
 //   node bridge/pa2-bridge.mjs --lan          # also reachable from phones/tablets on the same network
 //   node bridge/pa2-bridge.mjs --allow-origin https://example.org      # let another hosted copy use this bridge
 import http from 'node:http';
@@ -13,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
@@ -20,7 +25,11 @@ const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] :
 const PORT = parseInt(opt('--port', '19280'), 10);
 const HOST = flag('--lan') ? '0.0.0.0' : '127.0.0.1';
 const PA2_PORT = 19272;
+// Replaced by tools/build-standalone.mjs with { '/path': base64 } of every file in web/.
+const EMBEDDED = null;
+const VERSION = 'dev';
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), opt('--web', '../web'));
+const embedded = EMBEDDED && !args.includes('--web') ? new Map(Object.entries(EMBEDDED).map(([k, v]) => [k, Buffer.from(v, 'base64')])) : null;
 // The project's hosted copy may use the bridge by default; add others with --allow-origin.
 const extraOrigins = ['https://grimelda.github.io', ...args.flatMap((a, i) => (a === '--allow-origin' ? [args[i + 1]] : []))];
 const verbose = flag('--verbose');
@@ -34,13 +43,19 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let p = decodeURIComponent(url.pathname);
   if (p.endsWith('/')) p += 'index.html';
+  const send = (err, data) => {
+    if (err) { res.writeHead(404, { 'content-type': 'text/plain' }).end('not found'); return; }
+    res.writeHead(200, { 'content-type': MIME[path.extname(p)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.end(data);
+  };
+  if (embedded) {
+    // The single file hands out a copy of itself, so another laptop can grab it from this one.
+    if (p === '/openpa2.mjs') { fs.readFile(fileURLToPath(import.meta.url), send); return; }
+    const data = embedded.get(path.posix.normalize(p)); send(data ? null : 'missing', data); return;
+  }
   const file = path.resolve(WEB, '.' + p);
   if (!file.startsWith(WEB)) { res.writeHead(403).end(); return; }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404, { 'content-type': 'text/plain' }).end('not found'); return; }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
-    res.end(data);
-  });
+  fs.readFile(file, send);
 });
 
 // ---------- minimal RFC 6455 WebSocket ----------
@@ -203,8 +218,17 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
+// Open the app in the default browser, so starting the bridge is the only step.
+function openBrowser(url) {
+  const [cmd, a] = process.platform === 'darwin' ? ['open', [url]]
+    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+  try { spawn(cmd, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser: the URL is printed */ }
+}
+
 server.listen(PORT, HOST, () => {
-  console.log(`PA2 bridge running: open http://localhost:${PORT}`);
+  const url = `http://localhost:${PORT}`;
+  console.log(`openPA2 ${VERSION === 'dev' ? '' : VERSION + ' '}bridge running: open ${url}`);
+  if (!flag('--no-open')) openBrowser(url);
   if (HOST === '0.0.0.0') {
     const ips = [];
     for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) ips.push(a.address);
@@ -216,5 +240,8 @@ server.listen(PORT, HOST, () => {
     if (!ips.length) console.log('    (no network address found: is this computer on Wi-Fi or Ethernet?)');
     console.log('  Type http:// in front, not https://. On a Mac, click Allow if asked whether node may accept incoming connections.');
     console.log('  Keep this window open while you use the app. Ctrl+C stops the bridge.');
-  } else console.log('  (add --lan, or run `npm run start:lan`, to reach it from an iPad, phone or tablet on the same network)');
+  } else {
+    console.log('  Works offline: the whole app is served from this computer. Keep this window open; Ctrl+C stops it.');
+    console.log('  (add --lan to reach it from an iPad, phone or tablet on the same network)');
+  }
 });

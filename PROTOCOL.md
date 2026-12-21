@@ -73,7 +73,7 @@ Paths are always sent in double quotes; several contain spaces (`Back Line Delay
 | Path | Value |
 |---|---|
 | `\\Node\AT\Class_Name` | `dbxDriveRackPA2` **[bin][ref]** |
-| `\\Node\AT\Instance_Name`, `\\Node\SV\DeviceName` | unit name |
+| `\\Node\AT\Instance_Name`, `\\Node\SV\DeviceName` | unit name; the app renames the unit with `set` on `DeviceName` **[inf]** |
 | `\\Node\AT\Software_Version` | firmware, e.g. `1.2.0.1` |
 | `\\Node\SV\HardwareVersion` | |
 | `\\Node\Settings\SV\PresetIsModified` | edited flag **[bin]**, exact values **[inf]** |
@@ -111,7 +111,12 @@ Q with one, delays in seconds with four **[ref]**.
 
 ### Presets
 
-The unit holds 75 presets; 1 is read-only **[bin]** (`currentIdDevicePresets > 74` guard in the QML).
+The unit holds 75 presets, all writable: slot 1 is not read-only (reported by a PA2 owner). The QML's
+`currentIdDevicePresets > 74` guard is a range check on a 0-based index, not a lock on slot 1.
+
+There is no command to move or copy a preset. openPA2 reorders presets by recalling one and storing it in
+another slot, round each cycle of moves, using one spare slot as scratch (`web/js/preset-order.js`).
+Each step is confirmed by reading `CurrentPreset` and the target's `Name_<n>` back **[inf]**.
 
 | Action | Command |
 |---|---|

@@ -27,7 +27,27 @@ export class SimDevice {
       this.values.set(p.path, this.initial(p));
     }
     for (let i = 1; i <= 75; i++) this.values.set(MODULES.presets.name(i), i <= 6 ? ['Main PA', 'Wedges', 'Speech', 'DJ night', 'Acoustic', 'Rehearsal'][i - 1] : `Preset ${i}`);
+    // Stored presets: slot -> snapshot of every preset parameter. Slots 1-6 differ in compressor
+    // threshold so a test can tell them apart; the others hold the defaults.
+    this.presetData = new Map();
+    this.defaultPreset = this.snapshot();
+    const thr = MODULES.comp.threshold.path;
+    const base = this.values.get(thr);
+    for (let i = 1; i <= 6; i++) { this.values.set(thr, formatAsDevice(-10 - i, 'db')); this.presetData.set(i, this.snapshot()); }
+    this.values.set(thr, base);
+    this.restore(this.presetData.get(1));
     this.t = 0;
+  }
+
+  /** Every value a preset holds (output mutes and meters are not part of a preset). */
+  snapshot() {
+    const snap = new Map();
+    for (const [path, p] of this.params) if (p.kind !== 'meter' && p.kind !== 'action' && !/OutputMute/.test(path)) snap.set(path, this.values.get(path));
+    return snap;
+  }
+
+  restore(snap) {
+    for (const [path, v] of snap) if (this.values.get(path) !== v) { this.values.set(path, v); this.broadcast(path); }
   }
 
   initial(p) {
@@ -134,8 +154,8 @@ export class SimDevice {
 
   write(path, value, percent) {
     const p = this.params.get(path);
-    if (path === MODULES.presets.recall) { this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
-    if (path === MODULES.presets.store) { this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
+    if (path === MODULES.presets.recall) { const n = parseInt(value, 10); if (!(n >= 1 && n <= 75)) return null; this.restore(this.presetData.get(n) || this.defaultPreset); this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
+    if (path === MODULES.presets.store) { const n = parseInt(value, 10); if (!(n >= 1 && n <= 75)) return null; this.presetData.set(n, this.snapshot()); this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
     if (!p) { if (this.values.has(path)) { this.values.set(path, value); return value; } return null; }
     let stored = value;
     if (p.kind === 'num') {

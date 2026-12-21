@@ -1,7 +1,7 @@
 // App shell: connection screen, signal-flow strip, routing, status.
 import { PA2Client } from './client.js';
 import { detectTransport, DemoTransport } from './transports.js';
-import { MODULES, FLOW, DEVICE, CROSSOVER_AT } from './catalog.js';
+import { MODULES, FLOW, DEVICE, CROSSOVER_AT, isPresetModified } from './catalog.js';
 import { h, Scope } from './ui/widgets.js';
 import * as V from './ui/views.js';
 
@@ -34,9 +34,10 @@ function connectScreen(message) {
   const status = h('p', { class: 'status', role: 'status' }, message || '');
   const scanBtn = h('button', { class: 'btn', type: 'button', onclick: scan }, 'Search network');
   const bridgeNote = h('div', { class: 'bridge-note', hidden: true },
-    h('p', {}, 'This page needs the PA2 bridge running on this computer, because browsers can’t open the PA2’s network port directly.'),
-    h('pre', {}, 'node bridge/pa2-bridge.mjs'),
-    h('p', {}, 'Then reload, or open ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), '. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'));
+    h('p', {}, 'This page needs the PA2 bridge running on this computer, because browsers can’t open the PA2’s network port directly. ',
+      h('a', { href: 'openpa2.mjs', download: 'openpa2.mjs' }, 'Download openpa2.mjs'), ' (one file, works offline) and run it with Node.js:'),
+    h('pre', {}, 'node ~/Downloads/openpa2.mjs'),
+    h('p', {}, 'It opens the app at ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), ', which needs no internet. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'));
 
   if (transport.kind === 'bridge') {
     const onB = (e) => { bridgeNote.hidden = e.detail; scanBtn.disabled = !e.detail; };
@@ -104,7 +105,7 @@ function shell() {
   let pNum = ''; let mod = false;
   const renderPreset = () => { preset.textContent = pNum ? `Preset ${pNum}${mod ? ' · edited' : ''}` : ''; };
   s.sub(DEVICE.currentPreset, (v) => { pNum = v; renderPreset(); });
-  s.sub(DEVICE.presetModified, (v) => { mod = /chang|^1$|true/i.test(v); renderPreset(); });
+  s.sub(DEVICE.presetModified, (v) => { mod = isPresetModified(v); renderPreset(); });
   const renderConn = () => {
     const st = client.state;
     pill.dataset.state = st;
@@ -116,7 +117,7 @@ function shell() {
     h('a', { class: 'home', href: '#/', 'aria-label': 'Signal flow' }, h('div', { class: 'logo sm', 'aria-hidden': 'true' })),
     h('div', { class: 'who' }, name, preset),
     h('nav', { class: 'tools' },
-      h('a', { href: '#/presets' }, 'Presets'), h('a', { href: '#/rta' }, 'RTA'), h('a', { href: '#/log' }, 'Log'),
+      h('a', { href: '#/presets' }, 'Presets'), h('a', { href: '#/rta' }, 'RTA'), h('a', { href: '#/device' }, 'Device'), h('a', { href: '#/log' }, 'Log'),
       h('button', { class: 'btn ghost small', type: 'button', onclick: () => { client.disconnect(); connectScreen(); } }, 'Disconnect')),
     pill);
 
@@ -238,6 +239,7 @@ function route() {
       case 'out': view = V.outputView(viewScope, cfg.outputs.includes(parts[1]) ? parts[1] : 'High', parts[2] || 'peq'); break;
       case 'rta': view = V.rtaView(viewScope); break;
       case 'presets': view = V.presetsView(viewScope, { currentPath: DEVICE.currentPreset, modifiedPath: DEVICE.presetModified }); break;
+      case 'device': view = V.deviceView(viewScope, { host: client.host }); break;
       case 'log': view = V.logView(viewScope); break;
       default: view = V.geqView(viewScope, cfg);
     }
@@ -245,7 +247,7 @@ function route() {
     console.error(err);
     view = h('section', { class: 'editor' }, h('h2', {}, 'This view failed to load'), h('pre', {}, String(err.stack || err)));
   }
-  if (!['log', 'presets'].includes(id)) store.set('lastView', location.hash.replace(/^#\/?/, '') || id);
+  if (!['log', 'presets', 'device'].includes(id)) store.set('lastView', location.hash.replace(/^#\/?/, '') || id);
   detail.replaceChildren(view);
   document.querySelectorAll('.flow .block').forEach((b) => b.classList.toggle('current', b.dataset.id === id));
   document.querySelectorAll('.flow .band-block').forEach((b) => {
