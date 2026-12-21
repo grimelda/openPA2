@@ -1,8 +1,8 @@
 // Offline cache for the hosted (https) copy, so it opens at a gig with no internet.
-const CACHE = 'openpa2-v2';
+const CACHE = 'openpa2-v3';
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', 'index.html', 'css/app.css', 'js/app.js', 'js/client.js', 'js/codec.js',
-    'js/catalog.js', 'js/transports.js', 'js/sim-core.js', 'js/ui/widgets.js', 'js/ui/graphs.js', 'js/ui/views.js', 'icons/icon.svg',
+    'js/catalog.js', 'js/transports.js', 'js/sim-core.js', 'js/afs-plan.js', 'js/contours.js', 'js/safety.js', 'js/ui/widgets.js', 'js/ui/graphs.js', 'js/ui/views.js', 'icons/icon.svg',
     'fonts/barlow-latin-400-normal.woff2', 'fonts/barlow-latin-500-normal.woff2', 'fonts/barlow-latin-600-normal.woff2',
     'fonts/barlow-condensed-latin-500-normal.woff2', 'fonts/barlow-condensed-latin-600-normal.woff2', 'fonts/barlow-condensed-latin-700-normal.woff2'])));
   self.skipWaiting();

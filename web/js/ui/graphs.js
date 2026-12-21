@@ -2,6 +2,7 @@
 import { parseNumber, formatDisplay, formatForDevice } from '../codec.js';
 import { h, armGate, isArmed, bumpArm } from './widgets.js';
 import { MODULES, GEQ_HZ } from '../catalog.js';
+import { octavesOfQ } from '../afs-plan.js';
 
 /** One colour per EQ band / AFS filter, equal in lightness so none dominates on the dark panel. */
 export const BAND_COLORS = ['#ff8a5b', '#ffd166', '#a8e063', '#4fd1a5', '#4fc3f7', '#8fa2ff', '#c792ff', '#f28bd2',
@@ -403,45 +404,167 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
 }
 
 /**
- * AFS filters: each of the 12 notches drawn in its own colour (fixed ones solid, live ones dashed),
- * with the RTA behind them.
+ * AFS notch editor. Each notch is a handle in its slot's colour: filled for fixed notches, a ring
+ * (and a dashed curve) for live ones. Drag a handle to move its frequency and depth; the selected
+ * notch also gets a Q handle below it (drag sideways: right = narrower). The mouse wheel over the
+ * selected notch changes Q too. Double-tap or double-click an empty spot to add a notch there.
+ * opts: { state(): [{freq, gain, q}] × 12, isFixed(i), selected(), onSelect(i), onMove(i, freq, gain),
+ *         onQ(i, q), onAdd(freq, gain) }
  */
-export function afsGraph(scope, filters, { isFixed }) {
-  const canvas = h('canvas', { class: 'graph', 'aria-label': 'Feedback suppression filters' });
-  const st = filters.map(() => ({ type: 'Bell', freq: NaN, gain: 0, q: 10 }));
-  let raf = 0;
+export const AFS_RANGE = 30; // dB shown below 0
+export function afsGraph(scope, opts) {
+  const canvas = h('canvas', { class: 'graph afs-graph', 'aria-label': 'Feedback suppression notches. Drag a notch to move it, drag its Q handle sideways for width, double-tap an empty spot to add one.' });
+  let raf = 0; let drag = null; let handles = []; let lastTap = null;
   const draw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
-  filters.forEach((f, i) => {
-    scope.sub(f.freq.path, (v) => { st[i].freq = parseNumber(v, 'hz'); draw(); });
-    scope.sub(f.gain.path, (v) => { st[i].gain = parseNumber(v, 'db'); draw(); });
-    scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); draw(); });
-  });
   const feed = rtaFeed(scope, draw);
-  const range = 24; // dB shown below 0
-  const yOf = (db, hh) => 14 + (-Math.max(-range, Math.min(0, db)) / range) * (hh - 28);
+  const used = (b) => Number.isFinite(b?.freq) && Number.isFinite(b.gain) && b.gain < -0.05;
+  const TOPM = 14; const BOTM = 22;
+  const yOf = (db, hh) => TOPM + (-Math.max(-AFS_RANGE, Math.min(0, db)) / AFS_RANGE) * (hh - TOPM - BOTM);
+  const dbOf = (y, hh) => -((y - TOPM) / (hh - TOPM - BOTM)) * AFS_RANGE;
+  const QOFF = 26; // Q handle sits this far below its notch
+  const snapF = (f) => (f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : f < 5000 ? Math.round(f / 2) * 2 : Math.round(f / 5) * 5);
+
   function paint() {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
+    const st = opts.state(); const sel = opts.selected();
     drawRta(ctx, w, hh, feed);
     ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
     for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4); }
-    for (const d of [0, -6, -12, -18]) { const y = Math.round(yOf(d, hh)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 4, y - 3); }
-    st.forEach((b, i) => {
-      if (!Number.isFinite(b.freq) || b.gain > -0.05) return; // unused filter
-      const col = bandColor(i);
+    for (let d = 0; d >= -AFS_RANGE + 1; d -= 6) { const y = Math.round(yOf(d, hh)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); if (d) ctx.fillText(`${d}`, 4, y - 3); }
+    handles = [];
+    const order = st.map((_, i) => i).filter((i) => used(st[i])).sort((a, b) => (a === sel) - (b === sel));
+    if (!order.length) {
+      ctx.font = '500 13px "Barlow", sans-serif'; ctx.fillStyle = css('--muted'); ctx.textAlign = 'center';
+      ctx.fillText('No notches. Double-tap the graph or use Add to place one.', w / 2, hh / 2); ctx.textAlign = 'start';
+    }
+    // Curves first, then the summed response, then handles on top.
+    for (const i of order) {
+      const b = st[i]; const col = bandColor(i); const on = i === sel; const fixed = opts.isFixed(i);
+      const nb = { type: 'Bell', freq: b.freq, gain: b.gain, q: b.q };
       ctx.beginPath(); ctx.moveTo(0, yOf(0, hh));
-      for (let x = 0; x <= w; x += 1) ctx.lineTo(x, yOf(bandDb(b, fOf(x, w)), hh));
+      for (let x = 0; x <= w; x += 1) ctx.lineTo(x, yOf(bandDb(nb, fOf(x, w)), hh));
       ctx.lineTo(w, yOf(0, hh)); ctx.closePath();
-      ctx.fillStyle = withAlpha(col, 0.18); ctx.fill();
-      ctx.setLineDash(isFixed(i) ? [] : [4, 3]);
-      ctx.strokeStyle = col; ctx.lineWidth = 1.75; ctx.stroke(); ctx.setLineDash([]);
-      const x = xOf(b.freq, w);
-      ctx.fillStyle = col; ctx.font = '700 12px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(String(i + 1), x, yOf(b.gain, hh) + 14); ctx.textAlign = 'start';
-    });
+      ctx.fillStyle = withAlpha(col, on ? 0.28 : 0.14); ctx.fill();
+      ctx.setLineDash(fixed ? [] : [4, 3]);
+      ctx.strokeStyle = on ? col : withAlpha(col, 0.75); ctx.lineWidth = on ? 2 : 1.5; ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (order.length > 1) {
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += 1) {
+        const f = fOf(x, w);
+        const db = order.reduce((s, i) => s + bandDb({ type: 'Bell', freq: st[i].freq, gain: st[i].gain, q: st[i].q }, f), 0);
+        const y = yOf(db, hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.strokeStyle = css('--text'); ctx.globalAlpha = 0.55; ctx.lineWidth = 1.25; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const i of order) {
+      const b = st[i]; const col = bandColor(i); const on = i === sel; const fixed = opts.isFixed(i);
+      const x = xOf(b.freq, w); const y = yOf(b.gain, hh);
+      handles.push({ i, kind: 'notch', x, y });
+      const r = on ? 11 : 8.5;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      if (fixed) { ctx.fillStyle = col; ctx.fill(); } else { ctx.fillStyle = css('--panel') || '#1b2128'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = col; ctx.stroke(); }
+      if (on) { ctx.beginPath(); ctx.arc(x, y, r + 2.5, 0, Math.PI * 2); ctx.lineWidth = 2; ctx.strokeStyle = css('--text'); ctx.stroke(); }
+      ctx.font = `700 ${on ? 12 : 11}px "Barlow Condensed", sans-serif`; ctx.fillStyle = fixed ? '#161b21' : col;
+      ctx.fillText(String(i + 1), x, y + 0.5);
+      if (b.gain < -AFS_RANGE) { ctx.fillStyle = col; ctx.font = '600 10px "Barlow Condensed", sans-serif'; ctx.fillText(`${b.gain.toFixed(0)}`, x, y - r - 7); }
+      if (on) {
+        // Q handle: a pill below the notch, with the bandwidth drawn as a bracket at half depth.
+        const k = 2 ** (octavesOfQ(b.q || 1) / 2);
+        const xl = xOf(b.freq / k, w); const xr = xOf(b.freq * k, w); const yh = yOf(b.gain / 2, hh);
+        ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.beginPath();
+        ctx.moveTo(xl, yh - 4); ctx.lineTo(xl, yh + 4); ctx.moveTo(xl, yh); ctx.lineTo(xr, yh); ctx.moveTo(xr, yh - 4); ctx.lineTo(xr, yh + 4); ctx.stroke();
+        const qy = Math.min(hh - BOTM + 8, y + QOFF);
+        const qy2 = qy === y + QOFF ? qy : y - QOFF; // flip above when there is no room below
+        handles.push({ i, kind: 'q', x, y: qy2 });
+        ctx.beginPath(); ctx.roundRect(x - 22, qy2 - 9, 44, 18, 9); ctx.fillStyle = col; ctx.fill();
+        if (drag?.kind === 'q') { ctx.lineWidth = 2; ctx.strokeStyle = css('--text'); ctx.stroke(); }
+        ctx.fillStyle = '#161b21'; ctx.font = '700 11px "Barlow Condensed", sans-serif';
+        ctx.fillText(`Q ${b.q < 10 ? (b.q || 0).toFixed(1) : Math.round(b.q)}`, x, qy2 + 0.5);
+        // little arrows: drag sideways
+        for (const sx of [-1, 1]) { ctx.beginPath(); ctx.moveTo(x + sx * 19, qy2); ctx.lineTo(x + sx * 15, qy2 - 3.5); ctx.lineTo(x + sx * 15, qy2 + 3.5); ctx.closePath(); ctx.fill(); }
+      }
+    }
+    ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+    if (drag && st[drag.i]) {
+      const b = st[drag.i];
+      const txt = `${drag.i + 1} · ${formatDisplay(b.freq, 'hz')} · ${formatDisplay(b.gain, 'db')} · Q ${(b.q || 0).toFixed(1)} (1/${Math.max(1, Math.round(1 / octavesOfQ(b.q || 1)))} oct)`;
+      ctx.font = '600 14px "Barlow Condensed", sans-serif'; ctx.fillStyle = css('--text'); ctx.textAlign = 'center';
+      ctx.fillText(txt, w / 2, 16); ctx.textAlign = 'start';
+    }
   }
+
+  const local = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }; };
+  const hit = (pt) => {
+    let best = null; let bd = 24 * 24;
+    for (const hd of handles) {
+      const d = (hd.x - pt.x) ** 2 + (hd.y - pt.y) ** 2 - (hd.kind === 'q' ? 60 : 0);
+      if (d < bd) { bd = d; best = hd; }
+    }
+    return best;
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const pt = local(e);
+    const hd = hit(pt);
+    canvas.downAt = { x: pt.x, y: pt.y, onHandle: !!hd };
+    if (!hd || !armGate(canvas, e)) return;
+    if (hd.i !== opts.selected()) opts.onSelect(hd.i);
+    const b = opts.state()[hd.i];
+    drag = { i: hd.i, kind: hd.kind, x0: pt.x, q0: b.q || 10, dx: hd.x - pt.x, dy: hd.y - pt.y };
+    canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    bumpArm();
+    const pt = local(e);
+    if (drag.kind === 'q') {
+      const q = Math.min(128, Math.max(0.5, drag.q0 * 2 ** ((pt.x - drag.x0) / 50)));
+      opts.onQ(drag.i, q < 10 ? Math.round(q * 10) / 10 : Math.round(q));
+    } else {
+      const f = snapF(Math.min(20000, Math.max(20, fOf(pt.x + drag.dx, pt.w))));
+      const g = Math.round(Math.max(-AFS_RANGE, Math.min(-0.5, dbOf(pt.y + drag.dy, pt.h))) * 2) / 2;
+      opts.onMove(drag.i, f, g);
+    }
+    draw();
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const was = drag; drag = null; draw();
+    const d = canvas.downAt; canvas.downAt = null;
+    if (was || !d || d.onHandle) return;
+    const pt = local(e);
+    if (Math.hypot(pt.x - d.x, pt.y - d.y) > 12) return; // a scroll or swipe, not a tap
+    const now = Date.now();
+    if (lastTap && now - lastTap.t < 450 && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < 30) {
+      lastTap = null;
+      opts.onAdd(snapF(fOf(pt.x, pt.w)), Math.round(Math.max(-AFS_RANGE, Math.min(-3, dbOf(pt.y, pt.h))) * 2) / 2);
+      return;
+    }
+    lastTap = { t: now, x: pt.x, y: pt.y };
+    // A single tap near a notch's frequency selects it.
+    const st = opts.state(); let bi = -1; let bx = 30;
+    st.forEach((b, i) => { if (used(b)) { const dx = Math.abs(xOf(b.freq, pt.w) - pt.x); if (dx < bx) { bx = dx; bi = i; } } });
+    if (bi >= 0 && bi !== opts.selected()) opts.onSelect(bi);
+  });
+  canvas.addEventListener('pointercancel', () => { drag = null; canvas.downAt = null; draw(); });
+  canvas.addEventListener('wheel', (e) => {
+    if (!isArmed(canvas)) return;
+    const i = opts.selected(); const b = opts.state()[i];
+    if (!used(b)) return;
+    e.preventDefault();
+    const q = Math.min(128, Math.max(0.5, (b.q || 10) * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
+    opts.onQ(i, q < 10 ? Math.round(q * 10) / 10 : Math.round(q));
+    draw();
+  }, { passive: false });
   const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
   canvas.redraw = draw;
+  canvas.rtaPeak = () => {
+    if (!feed.live) return null;
+    let bi = 0; feed.values.forEach((v, i) => { if (v > feed.values[bi]) bi = i; });
+    return GEQ_HZ[bi];
+  };
   return canvas;
 }
 

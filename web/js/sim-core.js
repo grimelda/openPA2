@@ -148,7 +148,12 @@ export class SimDevice {
         stored = formatAsDevice(n, p.unit);
       }
     } else if (p.kind === 'enum' && !p.options.includes(value)) return null;
-    else if (p.kind === 'action') { this.flash(path); return value; }
+    else if (p.kind === 'action') {
+      // AFS clears: live = the slots below the fixed ones, all = every slot.
+      const clr = path === MODULES.afs.clearAll.path ? 12 : path === MODULES.afs.clearLive.path ? 12 - (parseInt(this.values.get(MODULES.afs.fixed.path), 10) || 0) : 0;
+      for (let i = 0; i < clr; i++) { const g = MODULES.afs.filters[i].gain.path; this.values.set(g, formatAsDevice(0, 'db')); this.broadcast(g); }
+      this.flash(path); return value;
+    }
     this.values.set(path, stored);
     if (!/OutputMute|Meters/.test(path)) {
       this.values.set(DEVICE.presetModified, 'Changed');

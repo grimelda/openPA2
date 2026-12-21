@@ -4,6 +4,7 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
+import { isUsed, isFixedSlot, planAdd, planRemove, planSetFixed, octavesOfQ } from '../afs-plan.js';
 import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
@@ -284,45 +285,167 @@ export function outputView(scope, band, section) {
 }
 
 // ---------- AFS ----------
-// Matches the original AFS screen: the 12 notch filters as a graph and a table (frequency, depth, Q,
-// fixed or live), mode and content type, lift time, number of fixed filters, Clear Live / Clear All /
-// Live Lift. The ring-out that places fixed filters runs from the PA2's AFS wizard.
+// Graph-first, like the crossover: the 12 notch filters are handles on the graph. Drag to move
+// frequency and depth, drag the Q handle for width, double-tap to add. Chips below list the notches in
+// use (by frequency); the panel under them tunes the selected one exactly and switches it between
+// fixed and live. Fixed/live is decided by slot (the highest-numbered MaxFixedFilters are fixed), so
+// afs-plan.js works out which slot a notch goes to. Hand-placed notches are app-side writes to the
+// Band_N SVs; whether the PA2 keeps them is checked by reading them back.
+const AFS_SEL_KEY = 'pa2.afssel';
+const AFS_NEW = { gain: -9, q: 20 }; // a typical narrow feedback notch: about 1/14 octave
 export function afsView(scope) {
+  const { client } = scope;
   const m = MODULES.afs;
-  let fixed = 0;
-  // The original app marks the highest-numbered filters as fixed: with 4 fixed filters, 9–12 are fixed.
-  const isFixed = (i) => i >= 12 - fixed;
-  const graph = afsGraph(scope, m.filters, { isFixed });
-  const rows = m.filters.map((f, i) => {
-    const cells = { freq: h('td', {}, '—'), gain: h('td', {}, '—'), q: h('td', {}, '—'), mode: h('td', { class: 'afs-mode' }, '') };
-    const vals = {};
-    const render = () => {
-      const used = Number.isFinite(vals.gain) && vals.gain < -0.05;
-      cells.freq.textContent = used && Number.isFinite(vals.freq) ? formatDisplay(vals.freq, 'hz') : '—';
-      cells.gain.textContent = used ? formatDisplay(vals.gain, 'db') : '—';
-      cells.q.textContent = used && Number.isFinite(vals.q) ? vals.q.toFixed(1) : '—';
-      cells.mode.textContent = isFixed(i) ? 'Fixed' : 'Live';
-      row.classList.toggle('unused', !used);
-    };
-    const row = h('tr', { style: { '--band': bandColor(i) } }, h('th', { scope: 'row' }, h('span', { class: 'dot' }), String(i + 1)), cells.freq, cells.gain, cells.q, cells.mode);
-    row.render = render;
-    scope.sub(f.freq.path, (v) => { vals.freq = parseNumber(v, 'hz'); render(); });
-    scope.sub(f.gain.path, (v) => { vals.gain = parseNumber(v, 'db'); render(); });
-    scope.sub(f.q.path, (v) => { vals.q = parseFloat(v); render(); });
-    return row;
+  const st = m.filters.map(() => ({ freq: NaN, gain: NaN, q: NaN }));
+  let fixed = 0; let sel = -1; let warned = false;
+  try { sel = parseInt(sessionStorage.getItem(AFS_SEL_KEY), 10); } catch { /* none */ }
+  if (!(sel >= 0 && sel < 12)) sel = -1;
+  const isFixed = (i) => isFixedSlot(i, fixed);
+
+  const writeSlot = (w) => {
+    const f = m.filters[w.slot];
+    if (w.freq != null) { st[w.slot].freq = w.freq; client.set(f.freq.path, formatForDevice(w.freq, 'hz')); }
+    if (w.q != null) { st[w.slot].q = w.q; client.set(f.q.path, formatForDevice(w.q, 'q')); }
+    sentGain[w.slot] = w.gain; st[w.slot].gain = w.gain; client.set(f.gain.path, formatForDevice(w.gain, 'db'));
+  };
+  const sentGain = [];
+  // After a hand-placed notch is written, check that the PA2 kept it (it reads every write back).
+  const verify = (slot) => setTimeout(() => {
+    if (warned || !scope.alive) return;
+    const g = st[slot].gain;
+    if (!Number.isFinite(g) || Math.abs(g - sentGain[slot]) > 0.6) {
+      warned = true;
+      toast(`The PA2 didn't keep filter ${slot + 1} (reads back ${formatDisplay(g, 'db')}). It may not accept hand-placed AFS notches; the output PEQ can cut narrow peaks instead.`, 'warn');
+    }
+  }, 1800);
+  const apply = (plan, okText) => {
+    if (!plan.ok) { toast(plan.reason, 'warn'); return false; }
+    if (plan.fixedCount !== fixed) { client.set(m.fixed.path, String(plan.fixedCount)); fixed = plan.fixedCount; }
+    plan.writes.forEach(writeSlot);
+    if (plan.dropped != null) toast(`Live filter ${plan.dropped + 1} was replaced: no live slot was free. AFS will find that feedback again if it returns.`);
+    if (plan.slot != null) select(plan.slot);
+    if (okText) toast(okText);
+    refresh();
+    return true;
+  };
+  const add = (freq, gain, asFixed) => {
+    const plan = planAdd(st, fixed, { freq, gain, q: AFS_NEW.q, fixed: asFixed });
+    if (apply(plan)) verify(plan.slot);
+  };
+
+  const graph = afsGraph(scope, {
+    state: () => st,
+    isFixed,
+    selected: () => sel,
+    onSelect: (i) => select(i),
+    onMove: (i, freq, gain) => {
+      const f = m.filters[i];
+      if (freq !== st[i].freq) { st[i].freq = freq; client.set(f.freq.path, formatForDevice(freq, 'hz')); }
+      if (gain !== st[i].gain) { st[i].gain = gain; sentGain[i] = gain; client.set(f.gain.path, formatForDevice(gain, 'db')); }
+      refresh();
+    },
+    onQ: (i, q) => { if (q !== st[i].q) { st[i].q = q; client.set(m.filters[i].q.path, formatForDevice(q, 'q')); refresh(); } },
+    onAdd: (freq, gain) => add(freq, gain, addFixed),
   });
-  scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); rows.forEach((r) => r.render()); graph.redraw(); });
-  const table = h('table', { class: 'afs-table' },
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Filter'), h('th', { scope: 'col' }, 'Frequency'), h('th', { scope: 'col' }, 'Depth'), h('th', { scope: 'col' }, 'Q'), h('th', { scope: 'col' }, 'Mode'))),
-    h('tbody', {}, rows));
-  return panel('Advanced Feedback Suppression', [toggle(scope, m.enable)],
-    graph,
-    h('div', { class: 'afs-table-wrap' }, table),
+
+  // Add: new notches go in as fixed or live (the toggle also sets what a double-tap adds), at the
+  // RTA's loudest band when a mic is connected, else at 1 kHz.
+  let addFixed = true;
+  try { addFixed = localStorage.getItem('pa2.afsaddfixed') !== '0'; } catch { /* default */ }
+  const addKind = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'New notches are' },
+    ...[['Fixed', true], ['Live', false]].map(([t, v]) => h('button', {
+      type: 'button', role: 'radio', 'aria-checked': String(addFixed === v),
+      onclick: (e) => {
+        addFixed = v;
+        try { localStorage.setItem('pa2.afsaddfixed', v ? '1' : '0'); } catch { /* ignore */ }
+        [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute('aria-checked', String(b === e.currentTarget)));
+      },
+    }, t)));
+  const addBtn = h('button', {
+    class: 'btn', type: 'button', title: 'Add a notch at the RTA peak (or 1 kHz without a mic). Double-tap the graph to add one at a spot.',
+    onclick: () => add(graph.rtaPeak() || 1000, AFS_NEW.gain, addFixed),
+  }, '+ Add notch');
+
+  const chipsEl = h('div', { class: 'afs-chips', role: 'tablist', 'aria-label': 'AFS notches' });
+  const panelEl = h('div', { class: 'xo-panel afs-panel' });
+  const countEl = h('span', { class: 'afs-count' });
+  let panelScope = null;
+  scope.add(() => { panelScope?.dispose(); scope.alive = false; });
+  scope.alive = true;
+
+  function refresh() {
+    const used = st.map((_, i) => i).filter((i) => isUsed(st[i])).sort((a, b) => st[a].freq - st[b].freq);
+    const nFixed = used.filter(isFixed).length;
+    countEl.textContent = `${used.length} of 12 in use · ${nFixed} fixed, ${used.length - nFixed} live · slots ${fixed ? `${13 - fixed}–12 fixed` : 'all live'}`;
+    chipsEl.replaceChildren(...used.map((i) => h('button', {
+      type: 'button', role: 'tab', class: `afs-chip ${isFixed(i) ? 'fixed' : 'live'}`, 'aria-selected': String(i === sel),
+      style: { '--band': bandColor(i) }, onclick: () => select(i),
+      title: `Filter ${i + 1}, ${isFixed(i) ? 'fixed' : 'live'}`,
+    }, h('span', { class: 'chip-n' }, String(i + 1)),
+    h('span', { class: 'chip-sum' }, `${formatDisplay(st[i].freq, 'hz').replace(' Hz', '').replace(' kHz', 'k')} · ${st[i].gain.toFixed(1)}`),
+    h('span', { class: 'chip-kind' }, isFixed(i) ? 'F' : 'L'))));
+    if (sel >= 0 && !isUsed(st[sel])) sel = -1;
+    if (panelEl.key !== panelKey()) renderPanel();
+    graph.redraw();
+  }
+  function select(i) {
+    sel = i;
+    try { sessionStorage.setItem(AFS_SEL_KEY, String(i)); } catch { /* ignore */ }
+    renderPanel(); refresh();
+  }
+  const panelKey = () => (sel < 0 || !isUsed(st[sel]) ? 'none' : `${sel}:${isFixed(sel)}`);
+  function renderPanel() {
+    panelScope?.dispose();
+    panelScope = new Scope(client);
+    const i = sel;
+    panelEl.key = panelKey();
+    if (i < 0 || !isUsed(st[i])) {
+      panelEl.style.removeProperty('--band');
+      panelEl.replaceChildren(h('p', { class: 'hint' }, 'Select a notch on the graph or below to tune it.'));
+      return;
+    }
+    const f = m.filters[i]; const fx = isFixed(i);
+    panelEl.style.setProperty('--band', bandColor(i));
+    const kind = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Fixed or live' },
+      ...[['Fixed', true], ['Live', false]].map(([t, v]) => h('button', {
+        type: 'button', role: 'radio', 'aria-checked': String(fx === v),
+        onclick: () => {
+          if (fx === v) return;
+          const plan = planSetFixed(st, fixed, i, v);
+          apply(plan, plan.ok && plan.slot !== i ? `Now ${v ? 'fixed' : 'live'}: moved to filter ${plan.slot + 1}.` : `Filter ${i + 1} is now ${v ? 'fixed' : 'live'}.`);
+        },
+      }, t)));
+    const bw = h('span', { class: 'hint afs-bw' });
+    panelScope.sub(f.q.path, (v) => { const q = parseFloat(v); bw.textContent = Number.isFinite(q) ? `≈ 1/${Math.max(1, Math.round(1 / octavesOfQ(q)))} octave` : ''; });
+    const row = (name, el, tools) => h('div', { class: 'xo-row' }, h('span', { class: 'xo-row-label' }, name), el, h('div', { class: 'xo-tools' }, tools));
+    panelEl.replaceChildren(
+      h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, `Filter ${i + 1}`), kind,
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => apply(planRemove(i)) }, 'Remove')),
+      row('Frequency', fader(panelScope, f.freq, { compact: true })),
+      row('Depth', fader(panelScope, f.gain, { compact: true })),
+      row('Q', fader(panelScope, f.q, { compact: true }), bw),
+      ...(fx ? [] : [h('p', { class: 'hint' }, 'Live: AFS may move or reuse this filter when it finds new feedback, and lifts it after the lift time when Live Lift is on.')]));
+  }
+
+  m.filters.forEach((f, i) => {
+    scope.sub(f.freq.path, (v) => { st[i].freq = parseNumber(v, 'hz'); refresh(); });
+    scope.sub(f.gain.path, (v) => { st[i].gain = parseNumber(v, 'db'); refresh(); });
+    scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); refresh(); });
+  });
+  scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); refresh(); });
+  renderPanel();
+
+  return h('section', { class: 'editor afs' },
+    h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),
+    h('div', { class: 'xo-sticky' }, graph,
+      h('div', { class: 'afs-addbar' }, addBtn, addKind, countEl),
+      chipsEl),
+    panelEl,
     h('div', { class: 'controls' },
       choice(scope, m.mode), choice(scope, m.content),
       fader(scope, m.fixed), fader(scope, m.liftTime, { label: 'Lift after' })),
     h('div', { class: 'row' }, actionButton(scope, m.clearLive), actionButton(scope, m.clearAll, { confirmText: 'Clear all AFS filters, including fixed ones?' }), toggle(scope, m.liftEnable)),
-    h('p', { class: 'hint' }, 'Fixed filters are placed by the ring-out in the PA2’s AFS wizard and stay put; live filters follow feedback during the show and are lifted after the lift time when Live Lift is on. Dashed curves are live filters.'));
+    h('p', { class: 'hint' }, 'Filled handles are fixed notches: they stay put. Rings with dashed curves are live: AFS places and moves them during the show. Double-tap the graph to add a notch there (fixed or live, as set next to Add), drag it onto the peak, and drag the Q handle right to make it narrower. Turning a notch fixed may raise the number of fixed filters. The PA2’s AFS wizard can still place fixed filters by ring-out.'));
 }
 
 export function subView(scope) {
