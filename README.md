@@ -89,8 +89,8 @@ file with the whole app inside**: no repository, no `npm install`, and no intern
 3. The app opens in your browser at `http://localhost:19280`. Click **Search network**, pick your PA2, and
    connect. The default password is `administrator`.
 
-Keep that window open while you play; Ctrl+C stops it. Options: `--lan` also serves the app to tablets and
-phones on the same network (see below), `--no-open` skips opening the browser, `--port 19281` picks another port.
+Keep that window open while you play; Ctrl+C stops it. It also stops by itself a minute after you close the app's last tab (`--keep-running` keeps it on), and starting it again while an old copy still runs, for example after updating, replaces the old one. Either way it unsubscribes from the PA2 and hangs up cleanly first. Options: `--lan` also serves the app to tablets and
+phones on the same network (see below; with it the bridge keeps running when tabs close, since iPads drop them when they sleep), `--no-open` skips opening the browser, `--port 19281` picks another port.
 
 The hosted page at https://grimelda.github.io/openPA2/ works too while the bridge runs, but the
 `localhost:19280` page is the one to bookmark for gigs: it always loads, with or without internet, and is always
