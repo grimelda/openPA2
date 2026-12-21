@@ -149,6 +149,8 @@ export class SerialTransport extends BaseTransport {
       if (gen !== this.gen) return;
       await port.open({ baudRate: 115200, bufferSize: 65536 }); // CDC ignores the baud rate; the API needs one
       if (gen !== this.gen) { port.close().catch(() => {}); return; }
+      // Some USB serial consoles only talk once the host raises DTR ("terminal ready").
+      await port.setSignals?.({ dataTerminalReady: true, requestToSend: true }).catch(() => {});
       this.port = port;
       this.writer = port.writable.getWriter();
       this.isOpen = true;
