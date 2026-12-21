@@ -34,9 +34,10 @@ function connectScreen(message) {
   const status = h('p', { class: 'status', role: 'status' }, message || '');
   const scanBtn = h('button', { class: 'btn', type: 'button', onclick: scan }, 'Search network');
   const bridgeNote = h('div', { class: 'bridge-note', hidden: true },
-    h('p', {}, 'This page needs the PA2 bridge running on this computer, because browsers can’t open the PA2’s network port directly.'),
-    h('pre', {}, 'node bridge/pa2-bridge.mjs'),
-    h('p', {}, 'Then reload, or open ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), '. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'));
+    h('p', {}, 'This page needs the PA2 bridge running on this computer, because browsers can’t open the PA2’s network port directly. ',
+      h('a', { href: 'openpa2.mjs', download: 'openpa2.mjs' }, 'Download openpa2.mjs'), ' (one file, works offline) and run it with Node.js:'),
+    h('pre', {}, 'node ~/Downloads/openpa2.mjs'),
+    h('p', {}, 'It opens the app at ', h('a', { href: 'http://localhost:19280' }, 'localhost:19280'), ', which needs no internet. To look around without a PA2, ', h('a', { href: '?demo' }, 'open the demo'), '.'));
 
   if (transport.kind === 'bridge') {
     const onB = (e) => { bridgeNote.hidden = e.detail; scanBtn.disabled = !e.detail; };
