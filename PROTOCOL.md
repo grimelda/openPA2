@@ -16,6 +16,7 @@ Each statement is marked with where it comes from:
 |---|---|
 | Control | TCP port **19272** **[bin]** (`0x4B48` passed to `QTcpSocket::connectToHost`) |
 | Discovery | UDP broadcast to port **19272** **[bin]** |
+| USB | CDC serial port "PA2 USB Device", VID `0x1210` PID `0x0603` (from the third-party [pa2-manager](https://github.com/AirichDE/pa2-manager) notes). dbx documents it for firmware updates only, and the official app never uses it. Whether the control console answers there is **[inf]**: openPA2 tries the same line protocol over it (`web/js/transports.js`, `SerialTransport`) |
 | Preset files | FTP port 21, used only for copying presets to/from the app's file store **[bin]** |
 | Framing | One ASCII command per line, terminated by `\n` **[ref]** |
 | Connect timeout used by the app | 5 s **[bin]** |

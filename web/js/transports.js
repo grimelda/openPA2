@@ -2,7 +2,8 @@
 //  - BridgeTransport: a WebSocket to bridge/pa2-bridge.mjs on the laptop (relays TCP 19272 + UDP discovery)
 //  - AndroidTransport: the native socket layer of the Android app (window.PA2Native)
 //  - DemoTransport: an in-page simulated PA2, for trying the interface without hardware
-// All three use the same small JSON message set; see PROTOCOL.md "Bridge messages".
+//  - SerialTransport: the PA2's USB port through Web Serial (Chrome/Edge on a computer), no bridge needed
+// All of them use the same small JSON message set; see PROTOCOL.md "Bridge messages".
 import { SimDevice, newSession, helloLine } from './sim-core.js';
 
 class BaseTransport extends EventTarget {
@@ -104,6 +105,150 @@ export class DemoTransport extends BaseTransport {
   }
 }
 
+// ---- USB ----
+// Over USB the PA2 enumerates as a CDC serial port, "PA2 USB Device" (VID 0x1210, PID 0x0603): a COM
+// port on Windows (dbx's PA2.inf), /dev/cu.usbmodem… on a Mac, /dev/ttyACM… on Linux. dbx only documents
+// it for firmware updates; whether the unit's control console answers there is what this transport tests.
+export const PA2_USB = { usbVendorId: 0x1210, usbProductId: 0x0603 };
+export const USB_HOST = 'usb';
+export const serialSupported = () => typeof navigator !== 'undefined' && 'serial' in navigator;
+
+/** The PA2 ports this page may open without asking (granted earlier). */
+// ?usbany lists every serial port in the picker, in case a unit reports other USB ids.
+const anyPort = () => typeof location !== 'undefined' && new URLSearchParams(location.search).has('usbany');
+
+export async function grantedUsbPorts() {
+  if (!serialSupported()) return [];
+  const ports = await navigator.serial.getPorts();
+  return anyPort() ? ports : ports.filter((p) => p.getInfo().usbVendorId === PA2_USB.usbVendorId);
+}
+
+const latin1 = new TextDecoder('latin1');
+const toBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff); // the PA2 speaks plain ASCII
+
+export class SerialTransport extends BaseTransport {
+  constructor() {
+    super();
+    this.kind = 'usb';
+    this.gen = 0;
+  }
+
+  async open() {
+    const gen = ++this.gen;
+    const ask = !navigator.userActivation || navigator.userActivation.isActive; // still inside the click?
+    try {
+      await this.closing;
+      let port = (await grantedUsbPorts())[0];
+      if (!port) {
+        // Browsers only show the device picker during a click. Without one (a retry, a page reload) keep
+        // waiting: a PA2 this page was allowed before is found again as soon as it's plugged back in.
+        if (!ask) { this.emit('closed', 'no PA2 on USB'); return; }
+        try { port = await navigator.serial.requestPort(anyPort() ? {} : { filters: [PA2_USB, { usbVendorId: PA2_USB.usbVendorId }] }); }
+        catch { this.emit('usbpick', 'cancelled'); this.emit('closed', 'no USB device chosen'); return; }
+      }
+      if (gen !== this.gen) return;
+      await port.open({ baudRate: 115200, bufferSize: 65536 }); // CDC ignores the baud rate; the API needs one
+      if (gen !== this.gen) { port.close().catch(() => {}); return; }
+      // Some USB serial consoles only talk once the host raises DTR ("terminal ready").
+      await port.setSignals?.({ dataTerminalReady: true, requestToSend: true }).catch(() => {});
+      this.port = port;
+      this.writer = port.writable.getWriter();
+      this.isOpen = true;
+      this.emit('open');
+      this.writeRaw('\n'); // a console may only print its banner after a newline
+      this.readLoop(port, gen);
+    } catch (e) {
+      if (gen !== this.gen) return;
+      const busy = /already open|Failed to open/i.test(String(e?.message));
+      this.emit('closed', busy ? 'the USB port is in use by another app or tab' : `USB: ${e?.message || e}`);
+    }
+  }
+
+  async readLoop(port, gen) {
+    let rest = '';
+    let reason = 'USB unplugged';
+    try {
+      while (port.readable && gen === this.gen) {
+        this.reader = port.readable.getReader();
+        try {
+          for (;;) {
+            const { value, done } = await this.reader.read();
+            if (done) break;
+            const parts = (rest + latin1.decode(value)).split(/\r?\n|\r/);
+            rest = parts.pop();
+            for (const l of parts) if (l.trim()) this.emit('line', l);
+            // A prompt ("login: ", "# ") never ends its line: pass it on once the port goes quiet.
+            clearTimeout(this.flushTimer);
+            if (rest.trim()) this.flushTimer = setTimeout(() => { if (gen === this.gen && rest.trim()) this.emit('line', rest); rest = ''; }, 300);
+          }
+        } finally { this.reader.releaseLock(); this.reader = null; }
+      }
+      if (gen !== this.gen) reason = 'closed';
+    } catch (e) { reason = `USB: ${e?.message || e}`; }
+    if (gen === this.gen || reason === 'closed') this.finish(reason);
+  }
+
+  writeRaw(s) { this.writer?.write(toBytes(s)).catch(() => {}); }
+  send(line) { if (this.isOpen) this.writeRaw(`${line}\n`); }
+
+  async finish(reason) {
+    if (!this.port) return;
+    const port = this.port; this.port = null;
+    this.isOpen = false;
+    try { this.writer?.releaseLock(); } catch { /* pending write */ }
+    this.writer = null;
+    await port.close().catch(() => {});
+    this.emit('closed', reason);
+  }
+
+  close() { this.closing = this.shut(); return this.closing; }
+
+  async shut() {
+    this.gen++;
+    if (!this.port) return;
+    try { await this.writer?.ready; await this.writer?.close(); } catch { /* unplugged */ }
+    this.writer = null;
+    try { await this.reader?.cancel(); } catch { /* already done */ }
+    await this.finish('closed');
+  }
+
+  discover() {
+    grantedUsbPorts().then((ports) => {
+      if (ports.length) this.emit('device', { ip: USB_HOST, model: 'dbxDriveRackPA2', name: 'DriveRack PA2', usb: true });
+      this.emit('discoverDone');
+    }, () => this.emit('discoverDone'));
+  }
+}
+
+/**
+ * Network transport plus USB: open('usb') goes to the serial port, any other host to the network one.
+ * Events from both reach the client, which never needs to know which link it is on.
+ */
+export class LinkTransport extends BaseTransport {
+  constructor(net, usb) {
+    super();
+    this.net = net; this.usb = usb; this.active = net;
+    const fwd = (src, type) => src.addEventListener(type, (e) => {
+      if (['open', 'line', 'closed'].includes(type) && src !== this.active) return;
+      this.emit(type, e.detail);
+    });
+    for (const type of ['open', 'line', 'closed', 'device', 'discoverDone', 'error', 'bridge']) fwd(net, type);
+    for (const type of ['open', 'line', 'closed', 'error', 'usbpick']) fwd(usb, type);
+  }
+  get kind() { return this.net.kind; }
+  get ws() { return this.net.ws; }
+  get onUsb() { return this.active === this.usb; }
+  open(host, port) {
+    const next = host === USB_HOST ? this.usb : this.net;
+    if (next !== this.active) this.active.close();
+    this.active = next;
+    next.open(host, port);
+  }
+  send(line) { this.active.send(line); }
+  close() { this.active.close(); }
+  discover() { this.net.discover(); }
+}
+
 /** Pick the transport for the environment the page runs in. */
 export function detectTransport() {
   const params = new URLSearchParams(location.search);
@@ -111,5 +256,6 @@ export function detectTransport() {
   if (window.PA2Native) return new AndroidTransport();
   const bridge = params.get('bridge')
     || (location.protocol.startsWith('http') && location.port === '19280' ? `ws://${location.host}/ws` : 'ws://localhost:19280/ws');
-  return new BridgeTransport(bridge);
+  const net = new BridgeTransport(bridge);
+  return serialSupported() ? new LinkTransport(net, new SerialTransport()) : net;
 }
