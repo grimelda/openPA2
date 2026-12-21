@@ -348,6 +348,25 @@ select { width: auto; }
 .pr-row.current { border-left-color: var(--accent); }
 .pr-num { font: 700 15px var(--cond); color: var(--muted); width: 2em; font-variant-numeric: tabular-nums; }
 .pr-name { flex: 1; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-from { color: var(--accent); font-weight: 400; }
+.pr-row.moved { border-left-color: var(--accent-dim); }
+.pr-row.dragging { background: var(--raise); outline: 1px solid var(--accent); }
+.pr-grip { cursor: grab; touch-action: none; user-select: none; color: var(--muted); font-size: 18px; line-height: 1; padding: 4px 6px; margin: -4px 0; border-radius: var(--r-s); }
+.pr-grip:focus-visible { outline: 2px solid var(--accent); }
+.presets.arranging .pr-row { padding-top: 6px; padding-bottom: 6px; }
+.pr-bar { position: sticky; top: var(--topbar-h, 0); z-index: 2; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 8px; background: var(--raise); border-radius: var(--r-s); }
+.pr-bar .hint { flex: 1; min-width: 200px; }
+.pr-bar[hidden] { display: none; }
+.pr-actions { display: flex; gap: 8px; margin-left: auto; }
+
+/* Device */
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv.raw { font: 13px ui-monospace, monospace; }
+.dev-name-row { align-items: center; }
+.dev-name-row label { color: var(--muted); }
+.dev-name-row input { width: 16ch; }
 
 /* Log */
 .log { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-m); padding: 12px; height: 50vh; overflow: auto; font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; margin: 0; }
@@ -418,3 +437,4 @@ select { width: auto; }
 .layer-stack { display: flex; flex-direction: column; gap: 8px; }
 .layer-stack > .layer { border-left: 0; padding-left: 0; }
 .geq-contour { gap: 12px; }
+.editor > .hint:empty { display: none; }

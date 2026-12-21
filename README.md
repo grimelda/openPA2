@@ -26,7 +26,8 @@ Plus live input and output meters with output mutes, the RTA and signal generato
 | Crossover | edit directly on the graph (drag each band's high-pass, low-pass and gain handles), one compact panel per band, graph pinned on phones; 2- or 3-way, mono sub, shown low → high. each low-pass can follow the next band's high-pass (on by default), so moving either one moves both, or be set separately; gain, polarity, response plot, master attenuator (+6 dB to −∞) and speaker protection |
 | AFS | the 12 suppression filters as a graph and a table (frequency, depth, Q, fixed/live), mode, content, lift time, fixed filters, live lift, clear |
 | Dynamics, delays, sub synth | all parameters |
-| Presets | recall, store, names |
+| Presets | recall, store (all 75 slots), names; **reorder by dragging**, written to the unit by recall-and-store with one scratch slot (sound changes while it runs, so not during a show) |
+| Device | rename the unit; model, firmware, hardware and output setup; a read-only list of the unit's own node settings |
 | Log | every command sent and received, plus a raw command line for testing |
 
 The original app's setup **wizard** and **AutoEQ / AFS measurement runs** aren't included yet; run those
