@@ -407,13 +407,14 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
  * AFS notch editor. Each notch is a handle in its slot's colour: filled for fixed notches, a ring
  * (and a dashed curve) for live ones. Drag a handle to move its frequency and depth; the selected
  * notch also gets a Q handle below it (drag sideways: right = narrower). The mouse wheel over the
- * selected notch changes Q too. Double-tap or double-click an empty spot to add a notch there.
+ * selected notch changes Q too. With onAdd, double-tap or double-click an empty spot to add a notch
+ * there; with lockDepth, dragging moves frequency only (the PA2 sets AFS depths itself).
  * opts: { state(): [{freq, gain, q}] × 12, isFixed(i), selected(), onSelect(i), onMove(i, freq, gain),
- *         onQ(i, q), onAdd(freq, gain) }
+ *         onQ(i, q), onAdd?(freq, gain), lockDepth? }
  */
 export const AFS_RANGE = 30; // dB shown below 0
 export function afsGraph(scope, opts) {
-  const canvas = h('canvas', { class: 'graph afs-graph', 'aria-label': 'Feedback suppression notches. Drag a notch to move it, drag its Q handle sideways for width, double-tap an empty spot to add one.' });
+  const canvas = h('canvas', { class: 'graph afs-graph', 'aria-label': 'Feedback suppression notches. Drag a notch sideways to move it, drag its Q handle sideways for width.' });
   let raf = 0; let drag = null; let handles = []; let lastTap = null;
   const draw = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); };
   const feed = rtaFeed(scope, draw);
@@ -436,7 +437,7 @@ export function afsGraph(scope, opts) {
     const order = st.map((_, i) => i).filter((i) => used(st[i])).sort((a, b) => (a === sel) - (b === sel));
     if (!order.length) {
       ctx.font = '500 13px "Barlow", sans-serif'; ctx.fillStyle = css('--muted'); ctx.textAlign = 'center';
-      ctx.fillText(opts.canAdd?.() === false ? 'No notches. AFS places them when it hears feedback.' : 'No notches. Double-tap the graph or use Add to place one.', w / 2, hh / 2); ctx.textAlign = 'start';
+      ctx.fillText(opts.onAdd ? 'No notches. Double-tap the graph to place one.' : 'No notches yet. Ring out to let AFS find the feedback frequencies.', w / 2, hh / 2); ctx.textAlign = 'start';
     }
     // Curves first, then the summed response, then handles on top.
     for (const i of order) {
@@ -525,7 +526,7 @@ export function afsGraph(scope, opts) {
       opts.onQ(drag.i, q < 10 ? Math.round(q * 10) / 10 : Math.round(q));
     } else {
       const f = snapF(Math.min(20000, Math.max(20, fOf(pt.x + drag.dx, pt.w))));
-      const g = Math.round(Math.max(-AFS_RANGE, Math.min(-0.5, dbOf(pt.y + drag.dy, pt.h))) * 2) / 2;
+      const g = opts.lockDepth ? opts.state()[drag.i].gain : Math.round(Math.max(-AFS_RANGE, Math.min(-0.5, dbOf(pt.y + drag.dy, pt.h))) * 2) / 2;
       opts.onMove(drag.i, f, g);
     }
     draw();
@@ -539,7 +540,7 @@ export function afsGraph(scope, opts) {
     const now = Date.now();
     if (lastTap && now - lastTap.t < 450 && Math.hypot(pt.x - lastTap.x, pt.y - lastTap.y) < 30) {
       lastTap = null;
-      if (opts.canAdd?.() !== false) opts.onAdd(snapF(fOf(pt.x, pt.w)), Math.round(Math.max(-AFS_RANGE, Math.min(-3, dbOf(pt.y, pt.h))) * 2) / 2);
+      if (opts.onAdd) opts.onAdd(snapF(fOf(pt.x, pt.w)), Math.round(Math.max(-AFS_RANGE, Math.min(-3, dbOf(pt.y, pt.h))) * 2) / 2);
       return;
     }
     lastTap = { t: now, x: pt.x, y: pt.y };

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { PA2Client } from '../web/js/client.js';
 import { MODULES, DEVICE } from '../web/js/catalog.js';
 import { tokenize, parseLine, parseNumber } from '../web/js/codec.js';
-import { planAdd, planSetFixed, planRemove, isFixedSlot } from '../web/js/afs-plan.js';
+import { isFixedSlot, isUsed, octavesOfQ } from '../web/js/afs-plan.js';
 
 class TcpTransport extends EventTarget {
   open(host, port) {
@@ -27,47 +27,12 @@ assert.equal(parseNumber('0.0050 s', 'ms'), 5);
 assert.equal(parseNumber('Inf:1', 'ratio'), Infinity);
 assert.equal(parseLine('connect logged in as administrator').ok, true);
 
-// AFS slot planning: the highest-numbered MaxFixedFilters slots are fixed.
-{
-  const empty = () => Array.from({ length: 12 }, () => ({ freq: 1000, gain: 0, q: 1 }));
-  const n = (freq, gain = -6, q = 20) => ({ freq, gain, q });
-  let s = empty();
-  // fixed notch with free fixed slots: highest free fixed slot, no change to the fixed count
-  let r = planAdd(s, 2, { ...n(2500), fixed: true });
-  assert.equal(r.slot, 11); assert.equal(r.fixedCount, 2);
-  s[11] = n(2500); s[10] = n(630);
-  // fixed region full: grows by one into slot 9
-  r = planAdd(s, 2, { ...n(4000), fixed: true });
-  assert.equal(r.slot, 9); assert.equal(r.fixedCount, 3);
-  // ...moving the live notch that was there to the lowest free live slot
-  s[9] = n(160);
-  r = planAdd(s, 2, { ...n(4000), fixed: true });
-  assert.deepEqual(r.writes.map((w) => w.slot), [0, 9]); assert.equal(r.writes[0].freq, 160); assert.equal(r.dropped, null);
-  // live notch: lowest free live slot
-  r = planAdd(s, 2, { ...n(800), fixed: false });
-  assert.equal(r.slot, 0); assert.equal(r.fixedCount, 2);
-  // all 12 fixed and used
-  r = planAdd(Array.from({ length: 12 }, () => n(500)), 12, { ...n(800), fixed: true });
-  assert.equal(r.ok, false);
-  // no live slot left
-  r = planAdd(Array.from({ length: 12 }, () => n(500)), 4, { ...n(800), fixed: false });
-  assert.equal(r.ok, false);
-  // live → fixed right below the border only moves the border
-  r = planSetFixed(s, 2, 9, true);
-  assert.equal(r.fixedCount, 3); assert.equal(r.writes.length, 0); assert.equal(r.slot, 9);
-  // fixed → live at the border only moves it
-  r = planSetFixed(s, 2, 10, false);
-  assert.equal(r.fixedCount, 1); assert.equal(r.writes.length, 0);
-  // live → fixed elsewhere: cleared first, then placed in a fixed slot
-  s = empty(); s[3] = n(3150); s[11] = n(2500);
-  r = planSetFixed(s, 2, 3, true);
-  assert.deepEqual(r.writes.map((w) => [w.slot, w.gain]), [[3, 0], [10, -6]]); assert.equal(r.slot, 10);
-  // fixed → live when it isn't at the border
-  r = planSetFixed(s, 3, 11, false);
-  assert.equal(r.slot, 0); assert.equal(r.fixedCount, 3); assert.ok(!isFixedSlot(r.slot, r.fixedCount));
-  assert.deepEqual(planRemove(5).writes, [{ slot: 5, gain: 0 }]);
-  console.log('afs planning ok');
-}
+// AFS slots: the highest-numbered MaxFixedFilters slots are fixed; "-" reads as unused.
+assert.equal(isFixedSlot(11, 1), true); assert.equal(isFixedSlot(10, 1), false); assert.equal(isFixedSlot(0, 12), true);
+assert.equal(isUsed({ freq: parseNumber('-', 'hz'), gain: parseNumber('-', 'db'), q: NaN }), false);
+assert.equal(isUsed({ freq: 630, gain: -6, q: 40 }), true);
+assert.ok(Math.abs(octavesOfQ(1.41) - 1) < 0.01);
+console.log('afs helpers ok');
 
 const PORT = 19372;
 const sim = spawn(process.execPath, ['sim/pa2-sim.mjs', '--port', String(PORT), '--drop-every', '3'], { stdio: 'ignore' });

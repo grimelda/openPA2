@@ -63,9 +63,11 @@ export class SimDevice {
       if (afs) {
         // A few notches as if a ring-out had found them; the rest unused.
         const set = { 12: [2500, -9, 60], 11: [630, -6, 40], 10: [1250, -12, 80], 9: [3150, -3, 50], 3: [4000, -6, 70] }[afs[1]];
-        if (afs[2] === 'Frequency') return formatAsDevice(set ? set[0] : 1000, 'hz');
-        if (afs[2] === 'Gain') return formatAsDevice(set ? set[1] : 0, 'db');
-        return set ? String(set[2]) : '1.0';
+        // Unused filters read "-" for all three, as on a real unit.
+        if (!set) return '-';
+        if (afs[2] === 'Frequency') return formatAsDevice(set[0], 'hz');
+        if (afs[2] === 'Gain') return formatAsDevice(set[1], 'db');
+        return String(set[2]);
       }
       if (m && m[2] === 'Frequency') return formatAsDevice([60, 120, 250, 500, 1000, 2500, 6000, 12000][m[1] - 1], 'hz');
       if (/Band_1_HPFrequency/.test(p.path)) return formatAsDevice(1800, 'hz');
@@ -153,6 +155,8 @@ export class SimDevice {
   }
 
   write(path, value, percent) {
+    // Like the real unit: AFS sets notch depths itself, a written depth is ignored.
+    if (/\\Afs\\SV\\Band_\d+_Gain$/.test(path)) return this.values.get(path) ?? '-';
     const p = this.params.get(path);
     if (path === MODULES.presets.recall) { const n = parseInt(value, 10); if (!(n >= 1 && n <= 75)) return null; this.restore(this.presetData.get(n) || this.defaultPreset); this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
     if (path === MODULES.presets.store) { const n = parseInt(value, 10); if (!(n >= 1 && n <= 75)) return null; this.presetData.set(n, this.snapshot()); this.values.set(DEVICE.currentPreset, value); this.values.set(DEVICE.presetModified, 'Unchanged'); this.broadcast(DEVICE.currentPreset); this.broadcast(DEVICE.presetModified); return value; }
@@ -171,7 +175,7 @@ export class SimDevice {
     else if (p.kind === 'action') {
       // AFS clears: live = the slots below the fixed ones, all = every slot.
       const clr = path === MODULES.afs.clearAll.path ? 12 : path === MODULES.afs.clearLive.path ? 12 - (parseInt(this.values.get(MODULES.afs.fixed.path), 10) || 0) : 0;
-      for (let i = 0; i < clr; i++) { const g = MODULES.afs.filters[i].gain.path; this.values.set(g, formatAsDevice(0, 'db')); this.broadcast(g); }
+      for (let i = 0; i < clr; i++) for (const k of ['freq', 'gain', 'q']) { const pa = MODULES.afs.filters[i][k].path; this.values.set(pa, '-'); this.broadcast(pa); }
       this.flash(path); return value;
     }
     this.values.set(path, stored);
@@ -198,6 +202,7 @@ export class SimDevice {
   /** Meter lines for one tick (≈10 Hz). */
   meterLines(session) {
     this.t += 0.1;
+    this.afsRingTick();
     const out = [];
     const gen = this.values.get(MODULES.gen.mode.path);
     const base = gen && gen !== 'Off' ? parseNumber(this.values.get(MODULES.gen.level.path), 'db') : -18;
@@ -212,6 +217,25 @@ export class SimDevice {
       out.push(`subr ${quote(s)} ${quote(formatAsDevice(Math.max(-120, Math.min(0, v)), 'db'))}`);
     }
     return out;
+  }
+
+  // Ring-out in the demo: while AFS is on in Fixed mode, "feedback" is caught every few seconds and
+  // notched in the highest free fixed slot, at most 5 times per ring-out.
+  afsRingTick() {
+    const A = MODULES.afs;
+    const ringing = this.values.get(A.enable.path) === 'On' && this.values.get(A.mode.path) === 'Fixed';
+    if (!ringing) { this.ringN = 0; this.ringAt = this.t + 3; return; }
+    if (this.t < (this.ringAt ?? 0) || (this.ringN || 0) >= 5) return;
+    this.ringAt = this.t + 4; this.ringN = (this.ringN || 0) + 1;
+    const fixedN = parseInt(this.values.get(A.fixed.path), 10) || 0;
+    for (let i = 11; i >= 12 - fixedN; i--) {
+      const f = A.filters[i];
+      if (Number.isFinite(parseNumber(this.values.get(f.gain.path), 'db')) && parseNumber(this.values.get(f.gain.path), 'db') < -0.05) continue;
+      const hz = [180, 315, 1600, 2240, 840][(this.ringN - 1) % 5];
+      this.values.set(f.freq.path, formatAsDevice(hz, 'hz')); this.values.set(f.q.path, '60.0'); this.values.set(f.gain.path, formatAsDevice(-6 - 3 * (this.ringN % 3), 'db'));
+      for (const k of ['freq', 'q', 'gain']) this.broadcast(f[k].path);
+      return;
+    }
   }
 
   // RTA bands in dB on the original app's +10 … −50 scale. With no measurement mic (generator off)
