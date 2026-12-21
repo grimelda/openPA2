@@ -45,6 +45,9 @@ export const DEVICE = {
   outputFormat: node('Node\\SetupWizardCurrentChoices\\SV\\WizardPaOutputFormat'),
 };
 
+/** PresetIsModified as a boolean. The unit's exact wording is unconfirmed; "Unchanged" must not count. */
+export const isPresetModified = (v) => !/^\s*(un|not|no\b|0|false|off)/i.test(v || '') && /chang|modif|^\s*1\s*$|true|yes|^\s*on\s*$/i.test(v || '');
+
 export const CROSSOVER_AT = { numBands: at('Crossover', 'NumBands'), monoSub: at('Crossover', 'MonoSub') };
 
 export const BANDS = ['High', 'Mid', 'Low'];
