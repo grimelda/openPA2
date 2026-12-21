@@ -8,7 +8,7 @@ If you appreciate this work and it saves you a gig- please consider supporting f
 ![openPA2 on a laptop](docs/screenshot-browser.png)
 
 - **Web app:** https://grimelda.github.io/openPA2/ (try it without hardware: https://grimelda.github.io/openPA2/?demo)
-- **Laptop:** run the small bridge, then open `http://localhost:19280`, or the hosted page above.
+- **Laptop:** download [openpa2.mjs](https://grimelda.github.io/openPA2/openpa2.mjs) and run `node openpa2.mjs`; it opens the app, fully offline.
 - **Android:** install the APK from Releases (Android 7.0 or newer).
 - **No PA2 to hand?** Open the web app with `?demo` for a simulated unit.
 
@@ -66,20 +66,38 @@ while you move a fader. This rewrite changes the connection handling:
 7. **Keeps the screen on** while connected (Android), and re-checks the link as soon as the app comes back to the foreground.
 8. **Clear errors.** A wrong password is reported once instead of looping; an unreachable unit says so.
 
-## Bridge using node: required for use on a laptop
-Node.js is required `brew install node`
+## Laptop: one file, works offline
 
-Browsers can't open the PA2's TCP port themselves, so a tiny bridge (Node.js 18+, no dependencies), ran from your local git relays it:
+Browsers can't open the PA2's network port themselves, so a small bridge relays it. It comes as **one
+file with the whole app inside**: no repository, no `npm install`, and no internet needed once you have it.
 
-```sh
-node bridge/pa2-bridge.mjs          # then open http://localhost:19280
-node bridge/pa2-bridge.mjs --lan    # also reachable from tablets/phones on the same network
-```
+**Once:**
 
-Click **Search network**, pick your PA2, and connect. The default password is `administrator`.
+1. Install Node.js 18 or newer from https://nodejs.org (or `brew install node` on a Mac).
+2. Download **[openpa2.mjs](https://grimelda.github.io/openPA2/openpa2.mjs)** (right-click → *Save Link As* if
+   the browser shows it as text). Keep it anywhere, for example in Downloads.
 
-The hosted page at https://grimelda.github.io/openPA2/ works too, as long as the bridge is running on the
-same computer; it works offline once loaded. If you host `web/` somewhere else, start the bridge with
+**Each time:**
+
+1. Join the PA2's Wi-Fi.
+2. In Terminal (Mac) or Command Prompt (Windows), run:
+   ```sh
+   node ~/Downloads/openpa2.mjs        # Windows: node Downloads\openpa2.mjs
+   ```
+   Tip: type `node ` and drag the file onto the Terminal window to fill in its path.
+3. The app opens in your browser at `http://localhost:19280`. Click **Search network**, pick your PA2, and
+   connect. The default password is `administrator`.
+
+Keep that window open while you play; Ctrl+C stops it. Options: `--lan` also serves the app to tablets and
+phones on the same network (see below), `--no-open` skips opening the browser, `--port 19281` picks another port.
+
+The hosted page at https://grimelda.github.io/openPA2/ works too while the bridge runs, but the
+`localhost:19280` page is the one to bookmark for gigs: it always loads, with or without internet, and is always
+the same version as the bridge. A bridge started with `--lan` also hands out the file at
+`http://<laptop address>:19280/openpa2.mjs`, to copy it to another laptop without internet.
+
+From a clone of this repository, `node bridge/pa2-bridge.mjs` does the same using the files in `web/`, and
+`npm run standalone` builds `dist/openpa2.mjs`. If you host `web/` somewhere else, start the bridge with
 `--allow-origin https://your.host` so that page may use it.
 
 ## iPad or iPhone (Safari)
@@ -88,30 +106,23 @@ Safari can't talk to the PA2 directly either, so the bridge runs on a Mac (or an
 network and the iPad opens the page the bridge serves. Use that page, not the GitHub one: the hosted page
 is https and the bridge is plain http, and Safari blocks that mix.
 
-**Once, on the Mac:**
-
-1. Install Node.js 18 or newer from https://nodejs.org (check with `node -v` in Terminal).
-2. Download or clone this repository.
-
-**Each time:**
-
 1. Put the Mac, the iPad and the PA2 on the same Wi-Fi. A router just for the PA2, without internet, is the
    most reliable.
-2. In Terminal, in the repository folder, run:
+2. On the Mac, run the bridge with `--lan`:
    ```sh
-   npm run start:lan        # same as: node bridge/pa2-bridge.mjs --lan
+   node ~/Downloads/openpa2.mjs --lan
    ```
    It prints the address to open, for example `http://192.168.1.20:19280` and `http://Your-Mac.local:19280`.
 3. The first time, macOS asks whether **node** may accept incoming network connections: click **Allow**.
    If you missed it, go to System Settings → Network → Firewall → Options and set node to *Allow incoming
    connections*.
 4. On the iPad, open that address in Safari. Type `http://` in front, since Safari otherwise tries https.
-5. Tap **Search network**, pick the PA2, and connect. The default password is `administrator`.
+5. Tap **Search network**, pick the PA2, and connect.
 
-Keep the Terminal window open while you play, and keep the Mac awake (System Settings → Lock Screen, or run
-`caffeinate -d` in a second Terminal window). In Safari, Share → *Add to Home Screen* gives the app its own
-icon. If the iPad can't load the page, check that both devices are on the same network and that the
-firewall allows node; some guest or venue Wi-Fi networks block devices from reaching each other.
+Keep the Mac awake while you play (System Settings → Lock Screen, or run `caffeinate -d` in a second Terminal
+window). In Safari, Share → *Add to Home Screen* gives the app its own icon. If the iPad can't load the page,
+check that both devices are on the same network and that the firewall allows node; some guest or venue Wi-Fi
+networks block devices from reaching each other.
 
 ## Android
 
@@ -135,6 +146,7 @@ npm run apk       # build the APK without the Android SDK
 | `web/js/client.js` | session: login, subscriptions, write coalescing, keepalive, reconnect |
 | `web/js/transports.js` | WebSocket bridge, Android native, in-browser demo |
 | `bridge/` | Node bridge: static server + WebSocket ↔ TCP + UDP discovery |
+| `tools/build-standalone.mjs` | builds `openpa2.mjs`, the bridge with `web/` embedded (published with the web app) |
 | `sim/` | simulated PA2 |
 | `android/` | WebView shell and native socket layer (Gradle project) |
 | `tools/` | SDK-free APK build and v2 signer |
