@@ -308,9 +308,10 @@ transport.addEventListener('closed', (e) => {
     if (!st || client.state === 'failed' || !client.wantOpen) return;
     // Over USB, show what the port said if it wasn't the control console, so it can be reported.
     const heard = transport.onUsb && client.log.filter((l) => l.startsWith('< ')).slice(-2).map((l) => l.slice(2));
-    st.textContent = heard?.length
-      ? `The PA2’s USB port answered “${heard.join(' ⏎ ')}” but didn’t log in. Retrying…`
-      : `Couldn’t reach the PA2 (${e.detail || 'no answer'}). Retrying…`;
+    if (heard?.length) st.textContent = `The PA2’s USB port answered “${heard.join(' ⏎ ')}” but didn’t log in. Retrying…`;
+    else if (transport.onUsb && e.detail === 'closed') {
+      st.replaceChildren('The PA2’s USB port opened but stayed silent. Retrying… To look closer, ', h('a', { href: 'usb.html' }, 'open the USB console'), '.');
+    } else st.textContent = `Couldn’t reach the PA2 (${e.detail || 'no answer'}). Retrying…`;
   }
 });
 transport.addEventListener('usbpick', () => {
