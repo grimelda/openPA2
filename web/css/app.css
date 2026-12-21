@@ -309,8 +309,6 @@ select { width: auto; }
 /* AFS editor: graph-first like the crossover */
 .afs { gap: 12px; }
 .graph.afs-graph { height: 280px; }
-.afs-addbar { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
-.afs-addbar .seg > * { min-height: 34px; padding: 4px 12px; }
 .afs-count { font: 500 13px var(--cond); color: var(--muted); font-variant-numeric: tabular-nums; }
 .afs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .afs-chips:empty { display: none; }
@@ -326,8 +324,16 @@ select { width: auto; }
 .afs-panel { border-left-color: var(--band, var(--line)); }
 .afs-panel-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .afs-panel-head .chip-n { font: 700 16px var(--cond); color: var(--band); margin-right: auto; }
-.afs-panel-head .seg > * { min-height: 32px; padding: 4px 12px; }
 .afs-bw { margin: 0; white-space: nowrap; }
+.afs-depth { font: 600 16px var(--cond); font-variant-numeric: tabular-nums; }
+.afs-chip.new { box-shadow: 0 0 0 2px var(--accent); }
+.afs-ring { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.afs-ring .hint { margin: 0; }
+.afs-ring:not([data-step=idle]) { flex-direction: column; align-items: stretch; padding: 12px 14px; background: var(--panel); border-radius: var(--r-m); border-left: 3px solid var(--accent); }
+.afs-ring h3 { margin: 0; font: 700 18px var(--cond); }
+.afs-ring p, .afs-ring ol { margin: 0; }
+.afs-ring ol { padding-left: 20px; display: grid; gap: 4px; }
+.afs-ring-found { font: 600 15px var(--cond); color: var(--accent); font-variant-numeric: tabular-nums; }
 .band-tabs .field-label { margin-right: 6px; }
 .peq-band { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 18px 26px; align-items: end; }
 
@@ -454,3 +460,13 @@ select { width: auto; }
 .layer-stack > .layer { border-left: 0; padding-left: 0; }
 .geq-contour { gap: 12px; }
 .editor > .hint:empty { display: none; }
+.afs-wiz-heading { font: 600 17px var(--cond); }
+.afs-num { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.afs-num input[type=number] { width: 90px; }
+.afs-num output { font-variant-numeric: tabular-nums; min-width: 64px; }
+.log .lg-out { color: var(--muted); }
+.log .lg-push { color: var(--accent); font-weight: 600; }
+.log .lg-info { color: var(--warn, #e0a030); }
+.log .lg-keep, .log .lg-meter { opacity: .5; }
+.log-filters { gap: 8px 16px; }
+.log-stats { margin: 0; font-variant-numeric: tabular-nums; }

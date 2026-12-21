@@ -10,6 +10,7 @@ const LOGIN_TIMEOUT_MS = 6000;
 const SEND_INTERVAL_MS = 8; // pacing between lines so the unit's input buffer is never flooded
 const WRITE_HOLD_MS = 600; // ignore device echoes for a path this long after a local write
 const HELD_WRITE_MAX_AGE_MS = 30000; // offline writes older than this are dropped on reconnect
+const LOG_MAX = 5000; // session log entries kept (keepalive and meter lines are counted, not kept, unless shown)
 
 export class PA2Client extends EventTarget {
   constructor(transport) {
@@ -24,7 +25,9 @@ export class PA2Client extends EventTarget {
     this.lastRx = 0;
     this.attempt = 0;
     this.wantOpen = false;
-    this.log = [];
+    this.log = []; // { t, dir: '<' | '>' | '!', line, kind: '' | 'push' | 'keep' | 'meter' }
+    this.logKeepalive = false; this.logMeters = false; // also keep those lines in the log
+    this.logStats = { keep: 0, keepLast: 0, meter: 0 };
     this.t.addEventListener('open', () => this.onOpen());
     this.t.addEventListener('line', (e) => this.onLine(e.detail));
     this.t.addEventListener('closed', (e) => this.onClosed(e.detail));
@@ -234,10 +237,24 @@ export class PA2Client extends EventTarget {
     };
   }
 
+  traceKind(dir, line) {
+    if (dir === '!') return '';
+    if (/Meters|AllMeters/.test(line)) return 'meter';
+    if (line.includes(DEVICE.deviceName) && (line === cmd.get(DEVICE.deviceName) || /^get /.test(line))) return 'keep';
+    if (dir === '<' && /^set /.test(line)) return 'push'; // the unit telling us about a change it (or someone else) made
+    return '';
+  }
+
   trace(dir, line) {
-    if (/Meters|AllMeters/.test(line) && dir === '<') return;
-    this.log.push(`${dir} ${line}`);
-    if (this.log.length > 400) this.log.splice(0, 100);
-    this.dispatchEvent(new CustomEvent('trace', { detail: `${dir} ${line}` }));
+    const kind = this.traceKind(dir, line);
+    if (kind === 'meter') { this.logStats.meter++; if (!this.logMeters) return; }
+    if (kind === 'keep') {
+      this.logStats.keep++; if (dir === '<') this.logStats.keepLast = Date.now();
+      if (!this.logKeepalive) return;
+    }
+    const entry = { t: Date.now(), dir, line, kind };
+    this.log.push(entry);
+    if (this.log.length > LOG_MAX) this.log.splice(0, 500);
+    this.dispatchEvent(new CustomEvent('trace', { detail: entry }));
   }
 }

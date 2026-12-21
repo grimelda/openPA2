@@ -4,7 +4,9 @@ import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
-import { isUsed, isFixedSlot, planAdd, planRemove, planSetFixed, octavesOfQ } from '../afs-plan.js';
+import { isUsed, isFixedSlot, octavesOfQ, pickCaught, fixedCountToKeep } from '../afs-plan.js';
+import { startTone, setTone, stopTone, toneRunning } from '../test-tone.js';
+import { WIZARD, AFS_WIZARD_STATES, isAfsWizardState } from '../afs-wizard.js';
 import { planReorder, pickScratch, runReorder } from '../preset-order.js';
 import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
@@ -286,122 +288,282 @@ export function outputView(scope, band, section) {
 }
 
 // ---------- AFS ----------
-// Graph-first, like the crossover: the 12 notch filters are handles on the graph. Drag to move
-// frequency and depth, drag the Q handle for width, double-tap to add. Chips below list the notches in
-// use (by frequency); the panel under them tunes the selected one exactly and switches it between
-// fixed and live. Fixed/live is decided by slot (the highest-numbered MaxFixedFilters are fixed), so
-// afs-plan.js works out which slot a notch goes to. Hand-placed notches are app-side writes to the
-// Band_N SVs; whether the PA2 keeps them is checked by reading them back.
+// Graph-first, like the crossover: the 12 notch filters are handles on the graph, chips list the ones
+// in use, and the panel below tunes the selected one.
+//
+// The PA2 sets notch depths only by itself: a hand-written Band_N_Gain reads back "-" (tested on
+// firmware 1.2.0.1, AFS on and off). So notches are placed the way the PA2's own AFS wizard does it,
+// by ring-out: Fixed mode with all 12 filters fixed while the system is pushed into feedback, then the
+// fixed count is lowered to what was found and AFS goes back to Live (DriveRack PA2 manual, AFS).
+// Frequency and Q of a placed notch are kept when written, so those can be fine-tuned here.
 const AFS_SEL_KEY = 'pa2.afssel';
-let afsGainUnit = false; let afsGainProbed = false;
-const AFS_NEW = { gain: -9, q: 20 }; // a typical narrow feedback notch: about 1/14 octave
+// A ring-out in progress survives leaving and reopening the page (the PA2 stays in it meanwhile).
+let ringOut = null; // { prevFixed, prevMode, before: Set of slots in use at the start }
+let afsWizardBefore = null; // slots in use when the PA2's wizard was started from here
+// Placing a notch by hand: AFS can't be told to add one, so a steady test tone at the target makes it
+// place one, which is then moved exactly onto the target frequency and width.
+// { target, q, prevFixed, prevMode, before: Map slot → freq, caught, tone, level }
+let capture = null;
+let placeDraft = { freq: 1000, q: 12, tone: true, level: -24 };
 export function afsView(scope) {
   const { client } = scope;
   const m = MODULES.afs;
   const st = m.filters.map(() => ({ freq: NaN, gain: NaN, q: NaN }));
-  let fixed = 0; let sel = -1;
+  let fixed = 0; let mode = ''; let sel = -1;
   try { sel = parseInt(sessionStorage.getItem(AFS_SEL_KEY), 10); } catch { /* none */ }
   if (!(sel >= 0 && sel < 12)) sel = -1;
   const isFixed = (i) => isFixedSlot(i, fixed);
-
-  // Depth format: plain numbers ("-6.5") like every other gain, unless the PA2 turned that down and
-  // took "-6.5dB" instead (found by the probe in verify, remembered for the session).
-  const gainText = (g) => (afsGainUnit ? `${g.toFixed(1)}dB` : formatForDevice(g, 'db'));
-  const writeGain = (slot, g) => { sentGain[slot] = g; st[slot].gain = g; client.set(m.filters[slot].gain.path, gainText(g)); };
-  const writeSlot = (w) => {
-    const f = m.filters[w.slot];
-    if (w.freq != null) { st[w.slot].freq = w.freq; client.set(f.freq.path, formatForDevice(w.freq, 'hz')); }
-    if (w.q != null) { st[w.slot].q = w.q; client.set(f.q.path, formatForDevice(w.q, 'q')); }
-    writeGain(w.slot, w.gain);
-  };
-  const sentGain = [];
-  let afsOn = null;
-  const note = h('p', { class: 'hint warn afs-note', hidden: true });
-  // After a hand-placed notch is written, check that the PA2 kept its depth (every write is read
-  // back). Unused filters read "-" on the PA2; if the depth comes back "-", try once more with a dB
-  // suffix, then say what happened in a note that stays on the page.
-  const kept = (slot) => Number.isFinite(st[slot].gain) && Math.abs(st[slot].gain - sentGain[slot]) <= 0.6;
-  const vt = [];
-  const verify = (slot) => { clearTimeout(vt[slot]); vt[slot] = setTimeout(() => {
-    if (!scope.alive || kept(slot) || sentGain[slot] === 0) { if (scope.alive && kept(slot)) note.hidden = true; return; }
-    const want = sentGain[slot];
-    if (!afsGainUnit && !afsGainProbed) {
-      afsGainProbed = true; afsGainUnit = true;
-      writeGain(slot, want);
-      setTimeout(() => {
-        if (!scope.alive) return;
-        if (kept(slot)) { note.hidden = true; toast('The PA2 takes AFS depth with a dB unit; using that from now on.'); return; }
-        afsGainUnit = false; refused(slot);
-      }, 1800);
-      return;
-    }
-    refused(slot);
-  }, 1800); };
-  const refused = (slot) => {
-    note.hidden = false;
-    note.textContent = `The PA2 kept filter ${slot + 1}'s frequency and Q but not its depth (it reads back "${client.values.get(m.filters[slot].gain.path) ?? '?'}"), so the notch isn't active.${afsOn === false ? ' AFS is off: switch it on and try again, the PA2 may only accept depths while AFS runs.' : ' The PA2 seems to set AFS depths only by itself. For a fixed cut on a resonance, use a bell band in AutoEQ or an output PEQ (Q up to 16).'}`;
-  };
-  const apply = (plan, okText) => {
-    if (!plan.ok) { toast(plan.reason, 'warn'); return false; }
-    if (plan.fixedCount !== fixed) { client.set(m.fixed.path, String(plan.fixedCount)); fixed = plan.fixedCount; }
-    plan.writes.forEach(writeSlot);
-    if (plan.dropped != null) toast(`Live filter ${plan.dropped + 1} was replaced: no live slot was free. AFS will find that feedback again if it returns.`);
-    if (plan.slot != null) select(plan.slot);
-    if (okText) toast(okText);
-    refresh();
-    return true;
-  };
-  const add = (freq, gain, asFixed) => {
-    const plan = planAdd(st, fixed, { freq, gain, q: AFS_NEW.q, fixed: asFixed });
-    if (apply(plan)) verify(plan.slot);
-  };
+  const usedSlots = () => st.map((_, i) => i).filter((i) => isUsed(st[i]));
 
   const graph = afsGraph(scope, {
     state: () => st,
     isFixed,
     selected: () => sel,
     onSelect: (i) => select(i),
-    onMove: (i, freq, gain) => {
-      const f = m.filters[i];
-      if (freq !== st[i].freq) { st[i].freq = freq; client.set(f.freq.path, formatForDevice(freq, 'hz')); }
-      if (gain !== st[i].gain) { writeGain(i, gain); verify(i); }
-      refresh();
+    lockDepth: true,
+    onMove: (i, freq) => {
+      if (freq !== st[i].freq) { st[i].freq = freq; client.set(m.filters[i].freq.path, formatForDevice(freq, 'hz')); refresh(); }
     },
     onQ: (i, q) => { if (q !== st[i].q) { st[i].q = q; client.set(m.filters[i].q.path, formatForDevice(q, 'q')); refresh(); } },
-    onAdd: (freq, gain) => add(freq, gain, addFixed),
+    onAdd: (freq) => {
+      if (ringOut || capture || (wizState && wizState !== 'Inactive')) return;
+      placeDraft.freq = Math.round(freq); ringStep = 'place'; renderRing();
+      ringEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    },
   });
 
-  // Add: new notches go in as fixed or live (the toggle also sets what a double-tap adds), at the
-  // RTA's loudest band when a mic is connected, else at 1 kHz.
-  let addFixed = true;
-  try { addFixed = localStorage.getItem('pa2.afsaddfixed') !== '0'; } catch { /* default */ }
-  const addKind = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'New notches are' },
-    ...[['Fixed', true], ['Live', false]].map(([t, v]) => h('button', {
-      type: 'button', role: 'radio', 'aria-checked': String(addFixed === v),
-      onclick: (e) => {
-        addFixed = v;
-        try { localStorage.setItem('pa2.afsaddfixed', v ? '1' : '0'); } catch { /* ignore */ }
-        [...e.currentTarget.parentNode.children].forEach((b) => b.setAttribute('aria-checked', String(b === e.currentTarget)));
-      },
-    }, t)));
-  const addBtn = h('button', {
-    class: 'btn', type: 'button', title: 'Add a notch at the RTA peak (or 1 kHz without a mic). Double-tap the graph to add one at a spot.',
-    onclick: () => add(graph.rtaPeak() || 1000, AFS_NEW.gain, addFixed),
-  }, '+ Add notch');
+  // ---- ring-out ----
+  const ringEl = h('div', { class: 'afs-ring' });
+  const setFixed = (n) => { fixed = n; client.set(m.fixed.path, String(n)); };
+  function startRing(fresh) {
+    if (fresh) client.trigger(m.clearAll.path, m.clearAll.value);
+    ringOut = { prevFixed: fixed, prevMode: mode || 'Live', before: new Set(fresh ? [] : usedSlots()) };
+    client.set(m.enable.path, 'On');
+    setFixed(12);
+    client.set(m.mode.path, 'Fixed');
+    renderRing(); refresh();
+  }
+  function finishRing() {
+    // Keep every notch found as fixed: the fixed region must reach down to the lowest slot in use.
+    // Notches that were live before the ring-out don't count: they stay live unless they sit between
+    // fixed ones.
+    const used = usedSlots().filter((i) => !ringOut.before.has(i) || isFixedSlot(i, ringOut.prevFixed));
+    const keep = used.length ? 12 - Math.min(...used) : ringOut.prevFixed;
+    const found = usedSlots().filter((i) => !ringOut.before.has(i)).length;
+    setFixed(keep);
+    client.set(m.mode.path, 'Live');
+    ringOut = null;
+    toast(`Ring-out done: ${found} new notch${found === 1 ? '' : 'es'}, ${keep} fixed filter${keep === 1 ? '' : 's'} kept, AFS back to Live for the show.`);
+    renderRing(); refresh();
+  }
+  function cancelRing() {
+    setFixed(ringOut.prevFixed);
+    client.set(m.mode.path, ringOut.prevMode);
+    ringOut = null;
+    toast('Ring-out stopped. Settings are back as before; notches found so far stay until cleared.');
+    renderRing(); refresh();
+  }
+  // ---- place a notch by hand (test-tone capture) ----
+  function startCapture() {
+    const d = placeDraft;
+    capture = {
+      target: d.freq, q: d.q, tone: d.tone, level: d.level, caught: -1,
+      prevFixed: fixed, prevMode: mode || 'Live', prevContent: client.values.get(m.content.path),
+      before: new Map(usedSlots().map((i) => [i, st[i].freq])),
+    };
+    client.set(m.enable.path, 'On');
+    // Music mode is built to leave sustained notes alone, so it may never take a steady tone for feedback.
+    client.set(m.content.path, 'Speech');
+    setFixed(12);
+    client.set(m.mode.path, 'Fixed');
+    if (d.tone && !startTone(d.freq, d.level, 90, () => renderRing())) toast('This browser can’t play a test tone. Play one from another source.', 'warn');
+    renderRing(); refresh();
+  }
+  function finishCapture() {
+    const c = capture; const i = c.caught;
+    stopTone();
+    capture = null;
+    if (i >= 0) {
+      client.set(m.filters[i].freq.path, formatForDevice(c.target, 'hz'));
+      client.set(m.filters[i].q.path, formatForDevice(c.q, 'q'));
+    }
+    setFixed(i >= 0 ? fixedCountToKeep([i], c.prevFixed) : c.prevFixed);
+    client.set(m.mode.path, c.prevMode);
+    if (c.prevContent) client.set(m.content.path, c.prevContent);
+    if (i >= 0) { select(i); toast(`Notch placed at ${formatDisplay(c.target, 'hz')} in filter ${i + 1}, fixed. AFS is back in ${c.prevMode} mode.`); }
+    ringStep = 'idle'; renderRing(); refresh();
+  }
+  function cancelCapture(quiet) {
+    if (!capture) return;
+    stopTone(true);
+    setFixed(capture.prevFixed);
+    client.set(m.mode.path, capture.prevMode);
+    if (capture.prevContent) client.set(m.content.path, capture.prevContent);
+    capture = null;
+    if (!quiet) toast('Stopped. AFS settings are back as before; a notch already caught stays until cleared.');
+    ringStep = 'idle'; renderRing(); refresh();
+  }
+  scope.add(() => cancelCapture(true)); // never leave a tone playing or AFS in Fixed mode behind a closed page
+  const captureEl = h('p', { class: 'afs-ring-found' });
+  function renderCaptureStatus() {
+    if (!capture) return;
+    if (capture.caught < 0) {
+      const p = pickCaught(st, capture.before, capture.target);
+      if (p >= 0) { capture.caught = p; renderRing(); return; }
+    }
+    const i = capture.caught;
+    captureEl.textContent = i < 0
+      ? `Waiting for AFS to catch ${formatDisplay(capture.target, 'hz')}…`
+      : `Caught in filter ${i + 1} at ${formatDisplay(st[i].freq, 'hz')}, depth ${formatDisplay(st[i].gain, 'db')}`;
+  }
 
+  let ringStep = 'idle'; // idle → prepare → (ringOut set) running; idle → place → (capture set) capture
+  if (ringOut) ringStep = 'running';
+  const foundEl = h('p', { class: 'afs-ring-found' });
+  function renderFound() {
+    const before = ringOut?.before || afsWizardBefore;
+    if (!before) return;
+    const fresh = usedSlots().filter((i) => !before.has(i)).sort((a, b) => st[a].freq - st[b].freq);
+    const free = 12 - usedSlots().length;
+    foundEl.textContent = fresh.length
+      ? `Found ${fresh.length}: ${fresh.map((i) => formatDisplay(st[i].freq, 'hz')).join(', ')} · ${free} filter${free === 1 ? '' : 's'} left`
+      : `Listening… no feedback caught yet · ${free} filter${free === 1 ? '' : 's'} left`;
+    if (free === 0) foundEl.textContent += '. All filters are used: lower the faders.';
+  }
+  function renderRing() {
+    if (ringOut) ringStep = 'running';
+    else if (capture) ringStep = 'capture';
+    else if (ringStep === 'running' || ringStep === 'capture') ringStep = 'idle';
+    ringEl.dataset.step = ringStep;
+    if (ringStep === 'idle') {
+      if (wizState && wizState !== 'Inactive') {
+        if (isAfsWizardState(wizState)) { renderWizard(); return; }
+        ringEl.replaceChildren(h('span', { class: 'hint' }, `Another wizard is running on the PA2 (${wizState}). Finish it there first.`));
+        return;
+      }
+      ringEl.replaceChildren(
+        h('button', { class: 'btn', type: 'button', onclick: startWizard }, 'AFS wizard…'),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ringStep = 'prepare'; renderRing(); } }, 'Manual ring-out…'),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ringStep = 'place'; renderRing(); } }, 'Place a notch…'),
+        h('span', { class: 'hint' }, 'The PA2’s own wizard: it sets the fixed filters while you raise the faders, then switches AFS to Live. Manual ring-out does the same steps from here. Place a notch puts one on a frequency you choose.'));
+      return;
+    }
+    if (ringStep === 'place') {
+      const d = placeDraft;
+      const numIn = (key, min, max, step, label) => h('label', { class: 'afs-num' }, label,
+        h('input', { type: 'number', min, max, step, value: d[key], onchange: (e) => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) d[key] = Math.max(min, Math.min(max, v)); e.target.value = d[key]; } }));
+      const lvlOut = h('output', {}, `${d.level} dBFS`);
+      ringEl.replaceChildren(
+        h('h3', {}, 'Place a notch'),
+        h('p', {}, 'The PA2 only lets AFS create notches, so openPA2 plays a steady sine at your frequency. AFS takes it for feedback and notches it in a fixed filter, and openPA2 then moves that notch exactly onto your frequency and width.'),
+        h('div', { class: 'row' }, numIn('freq', 20, 20000, 1, 'Frequency (Hz)'), numIn('q', 0.5, 128, 0.5, 'Q')),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.tone, onchange: (e) => { d.tone = e.target.checked; } }), ' Play the tone from this device (its audio output must reach a PA2 input)'),
+        h('label', { class: 'afs-num' }, 'Tone level', h('input', { type: 'range', min: -50, max: -6, step: 1, value: d.level, oninput: (e) => { d.level = +e.target.value; lvlOut.textContent = `${d.level} dBFS`; } }), lvlOut),
+        h('p', { class: 'hint' }, 'Keep the system at a moderate level: the tone goes through the PA. Without this device’s tone, play a sine at the frequency from any generator into the mixer.'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary', type: 'button', onclick: startCapture }, 'Start'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => { ringStep = 'idle'; renderRing(); } }, 'Cancel')));
+      return;
+    }
+    if (ringStep === 'capture') {
+      const c = capture;
+      renderCaptureStatus();
+      const playing = toneRunning();
+      const lvlOut = h('output', {}, `${c.level} dBFS`);
+      ringEl.dataset.step = 'capture';
+      ringEl.replaceChildren(
+        h('h3', {}, `Placing a notch at ${formatDisplay(c.target, 'hz')}`),
+        h('p', {}, c.caught < 0
+          ? 'AFS is on, in Fixed mode with Speech content (the quickest to react), listening. Bring the tone up slowly at the mixer until AFS notches it; it usually takes a second or two once the tone is clearly audible.'
+          : 'Caught. AFS may cut deeper if the tone keeps going. Press Keep when the depth is right: the tone stops and the notch moves onto your frequency and Q.'),
+        captureEl,
+        c.tone ? h('div', { class: 'row' },
+          h('button', { class: 'btn ghost small', type: 'button', onclick: () => { if (toneRunning()) stopTone(); else startTone(c.target, c.level, 90, () => renderRing()); renderRing(); } }, playing ? 'Stop tone' : 'Play tone'),
+          h('label', { class: 'afs-num' }, 'Level', h('input', { type: 'range', min: -50, max: -6, step: 1, value: c.level, oninput: (e) => { c.level = placeDraft.level = +e.target.value; lvlOut.textContent = `${c.level} dBFS`; setTone(0, c.level); } }), lvlOut)) : null,
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary', type: 'button', disabled: c.caught < 0, onclick: finishCapture }, 'Keep'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => cancelCapture() }, 'Cancel')));
+      return;
+    }
+    if (ringStep === 'prepare') {
+      let fresh = false;
+      ringEl.replaceChildren(
+        h('h3', {}, 'Manual ring-out'),
+        h('ol', {},
+          h('li', {}, 'Set up mics and monitors as for the show, and keep the mics quiet.'),
+          h('li', {}, 'Turn the mic channels or main faders down to a safe level.'),
+          h('li', {}, 'Press Start: AFS switches on, in Fixed mode with all 12 filters fixed.')),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => { fresh = e.target.checked; } }), ' Start fresh: clear all existing notches first'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary', type: 'button', onclick: () => startRing(fresh) }, 'Start'),
+          h('button', { class: 'btn ghost', type: 'button', onclick: () => { ringStep = 'idle'; renderRing(); } }, 'Cancel')));
+      return;
+    }
+    renderFound();
+    ringEl.replaceChildren(
+      h('h3', {}, 'Manual ring-out: listening'),
+      h('p', {}, 'Raise the faders slowly. When a tone starts to ring, AFS notches it within a moment; keep going. Stop about 5 dB above your show level, or when the filters run out. Feedback can get loud: go slowly and keep a hand on the fader.'),
+      foundEl,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', type: 'button', onclick: finishRing }, 'Done'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: cancelRing }, 'Cancel')),
+      h('p', { class: 'hint' }, 'Done keeps what was found as fixed filters, sets the rest to Live and switches AFS to Live. Bring the faders back to show level first.'));
+  }
+
+  // ---- the PA2's own AFS wizard (afs-wizard.js) ----
+  let wizState = ''; let wizStartTimer = 0;
+  scope.add(() => clearTimeout(wizStartTimer));
+  const wizEvent = (e) => client.set(WIZARD.event, e);
+  function startWizard() {
+    afsWizardBefore = new Set(usedSlots());
+    client.set(WIZARD.state, 'StartAFS');
+    clearTimeout(wizStartTimer);
+    wizStartTimer = setTimeout(() => {
+      if (scope.alive !== false && !isAfsWizardState(wizState)) toast('The PA2 didn’t start its AFS wizard. Use Manual ring-out instead.', 'warn');
+    }, 4000);
+  }
+  function renderWizard() {
+    const w = AFS_WIZARD_STATES[wizState];
+    const btn = (text, onclick, cls = 'btn') => h('button', { class: cls, type: 'button', onclick }, text);
+    const answer = (v) => { client.set(WIZARD.choice, v); wizEvent('Next'); };
+    let body = null; let actions = [];
+    switch (w.kind) {
+      case 'next': actions = [btn('Done, next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'yesno': actions = [btn('Yes', () => answer('Yes'), 'btn primary'), btn('No', () => answer('No'))]; break;
+      case 'filters': body = fader(scope, m.fixed); actions = [btn('Next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'type': body = choice(scope, m.content); actions = [btn('Next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'gainup':
+        body = h('div', {}, h('p', {}, 'AFS notches each ring as a fixed filter; new ones light up on the graph. Feedback can get loud: go slowly and keep a hand on the fader. The PA2 moves on by itself when the fixed filters are full.'), foundEl);
+        actions = [btn('Stop here', () => wizEvent('Next'), 'btn primary')];
+        break;
+      case 'done': actions = [btn('Close', () => { afsWizardBefore = null; renderRing(); refresh(); }, 'btn primary')]; break;
+      default: body = h('p', { class: 'hint' }, 'Waiting for the PA2…');
+    }
+    if (w.kind === 'gainup') renderFound();
+    const back = !['StartAFS', 'AFSComplete', 'GainStop'].includes(wizState) ? btn('Back', () => wizEvent('Previous'), 'btn ghost') : null;
+    const exit = w.kind !== 'done' ? btn('Exit wizard', () => wizEvent('Exit'), 'btn ghost') : null;
+    ringEl.dataset.step = 'wizard';
+    ringEl.replaceChildren(
+      h('h3', {}, 'AFS wizard'),
+      h('p', { class: 'afs-wiz-heading' }, w.heading),
+      body,
+      h('div', { class: 'row' }, ...actions, back, exit),
+      h('p', { class: 'hint' }, 'This runs on the PA2 itself, the same wizard as in the official app and on the front panel.'));
+  }
+
+  // ---- chips + selected notch ----
   const chipsEl = h('div', { class: 'afs-chips', role: 'tablist', 'aria-label': 'AFS notches' });
   const panelEl = h('div', { class: 'xo-panel afs-panel' });
   const countEl = h('span', { class: 'afs-count' });
   let panelScope = null;
-  scope.add(() => { panelScope?.dispose(); scope.alive = false; });
-  scope.alive = true;
+  scope.add(() => panelScope?.dispose());
 
   function refresh() {
-    const used = st.map((_, i) => i).filter((i) => isUsed(st[i])).sort((a, b) => st[a].freq - st[b].freq);
+    const used = usedSlots().sort((a, b) => st[a].freq - st[b].freq);
     const nFixed = used.filter(isFixed).length;
-    countEl.textContent = `${used.length} of 12 in use · ${nFixed} fixed, ${used.length - nFixed} live · slots ${fixed ? `${13 - fixed}–12 fixed` : 'all live'}`;
+    countEl.textContent = `${used.length} of 12 in use · ${nFixed} fixed, ${used.length - nFixed} live · ${fixed ? `slots ${13 - fixed}–12 fixed` : 'all live'}${mode ? ` · ${mode} mode` : ''}`;
     chipsEl.replaceChildren(...used.map((i) => h('button', {
-      type: 'button', role: 'tab', class: `afs-chip ${isFixed(i) ? 'fixed' : 'live'}`, 'aria-selected': String(i === sel),
+      type: 'button', role: 'tab', class: `afs-chip ${isFixed(i) ? 'fixed' : 'live'}${(ringOut?.before || afsWizardBefore) && !(ringOut?.before || afsWizardBefore).has(i) ? ' new' : ''}`, 'aria-selected': String(i === sel),
       style: { '--band': bandColor(i) }, onclick: () => select(i),
       title: `Filter ${i + 1}, ${isFixed(i) ? 'fixed' : 'live'}`,
     }, h('span', { class: 'chip-n' }, String(i + 1)),
@@ -409,6 +571,8 @@ export function afsView(scope) {
     h('span', { class: 'chip-kind' }, isFixed(i) ? 'F' : 'L'))));
     if (sel >= 0 && !isUsed(st[sel])) sel = -1;
     if (panelEl.key !== panelKey()) renderPanel();
+    renderFound();
+    renderCaptureStatus();
     graph.redraw();
   }
   function select(i) {
@@ -424,30 +588,22 @@ export function afsView(scope) {
     panelEl.key = panelKey();
     if (i < 0 || !isUsed(st[i])) {
       panelEl.style.removeProperty('--band');
-      panelEl.replaceChildren(h('p', { class: 'hint' }, 'Select a notch on the graph or below to tune it.'));
+      panelEl.replaceChildren(h('p', { class: 'hint' }, 'Select a notch on the graph or below to fine-tune its frequency and width.'));
       return;
     }
-    const f = m.filters[i]; const fx = isFixed(i);
+    const f = m.filters[i];
     panelEl.style.setProperty('--band', bandColor(i));
-    const kind = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Fixed or live' },
-      ...[['Fixed', true], ['Live', false]].map(([t, v]) => h('button', {
-        type: 'button', role: 'radio', 'aria-checked': String(fx === v),
-        onclick: () => {
-          if (fx === v) return;
-          const plan = planSetFixed(st, fixed, i, v);
-          apply(plan, plan.ok && plan.slot !== i ? `Now ${v ? 'fixed' : 'live'}: moved to filter ${plan.slot + 1}.` : `Filter ${i + 1} is now ${v ? 'fixed' : 'live'}.`);
-        },
-      }, t)));
     const bw = h('span', { class: 'hint afs-bw' });
     panelScope.sub(f.q.path, (v) => { const q = parseFloat(v); bw.textContent = Number.isFinite(q) ? `≈ 1/${Math.max(1, Math.round(1 / octavesOfQ(q)))} octave` : ''; });
+    const depth = h('output', { class: 'afs-depth' });
+    panelScope.sub(f.gain.path, (v) => { depth.textContent = formatDisplay(parseNumber(v, 'db'), 'db'); });
     const row = (name, el, tools) => h('div', { class: 'xo-row' }, h('span', { class: 'xo-row-label' }, name), el, h('div', { class: 'xo-tools' }, tools));
     panelEl.replaceChildren(
-      h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, `Filter ${i + 1}`), kind,
-        h('button', { class: 'btn ghost small', type: 'button', onclick: () => apply(planRemove(i)) }, 'Remove')),
+      h('div', { class: 'afs-panel-head' }, h('span', { class: 'chip-n' }, `Filter ${i + 1} · ${isFixed(i) ? 'fixed' : 'live'}`)),
       row('Frequency', fader(panelScope, f.freq, { compact: true })),
-      row('Depth', fader(panelScope, f.gain, { compact: true, sender: (v) => { writeGain(i, v); verify(i); } })),
       row('Q', fader(panelScope, f.q, { compact: true }), bw),
-      ...(fx ? [] : [h('p', { class: 'hint' }, 'Live: AFS may move or reuse this filter when it finds new feedback, and lifts it after the lift time when Live Lift is on.')]));
+      row('Depth', depth, h('span', { class: 'hint afs-bw' }, 'set by AFS')),
+      ...(isFixed(i) ? [] : [h('p', { class: 'hint' }, 'Live: AFS may move or reuse this filter when it finds new feedback, and lifts it after the lift time when Live Lift is on.')]));
   }
 
   m.filters.forEach((f, i) => {
@@ -455,22 +611,30 @@ export function afsView(scope) {
     scope.sub(f.gain.path, (v) => { st[i].gain = parseNumber(v, 'db'); refresh(); });
     scope.sub(f.q.path, (v) => { st[i].q = parseFloat(v); refresh(); });
   });
-  scope.sub(m.enable.path, (v) => { afsOn = /^on$/i.test(v); });
   scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); refresh(); });
-  renderPanel();
+  scope.sub(m.mode.path, (v) => { mode = v; refresh(); });
+  renderPanel(); renderRing();
+  scope.sub(WIZARD.state, (v) => {
+    if (v === 'Inactive' && isAfsWizardState(wizState)) {
+      toast(wizState === 'AFSComplete' ? 'AFS wizard complete: fixed filters set, AFS is Live.' : 'AFS wizard closed.');
+      afsWizardBefore = null;
+    }
+    wizState = v;
+    if (isAfsWizardState(v)) clearTimeout(wizStartTimer);
+    if (!['prepare', 'place', 'capture'].includes(ringStep) && !ringOut && !capture) renderRing();
+    refresh();
+  });
 
   return h('section', { class: 'editor afs' },
     h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),
-    h('div', { class: 'xo-sticky' }, graph,
-      h('div', { class: 'afs-addbar' }, addBtn, addKind, countEl),
-      note,
-      chipsEl),
+    h('div', { class: 'xo-sticky' }, graph, countEl, chipsEl),
+    ringEl,
     panelEl,
     h('div', { class: 'controls' },
       choice(scope, m.mode), choice(scope, m.content),
       fader(scope, m.fixed), fader(scope, m.liftTime, { label: 'Lift after' })),
     h('div', { class: 'row' }, actionButton(scope, m.clearLive), actionButton(scope, m.clearAll, { confirmText: 'Clear all AFS filters, including fixed ones?' }), toggle(scope, m.liftEnable)),
-    h('p', { class: 'hint' }, 'Filled handles are fixed notches: they stay put. Rings with dashed curves are live: AFS places and moves them during the show. Double-tap the graph to add a notch there (fixed or live, as set next to Add), drag it onto the peak, and drag the Q handle right to make it narrower. Turning a notch fixed may raise the number of fixed filters. The PA2’s AFS wizard can still place fixed filters by ring-out.'));
+    h('p', { class: 'hint' }, 'Filled handles are fixed notches: they stay put. Rings with dashed curves are live: AFS places and moves them during the show. The PA2 sets notch depths itself; drag a notch sideways to move it, and drag its Q handle (right = narrower) to change its width.'));
 }
 
 export function subView(scope) {
@@ -916,19 +1080,38 @@ export function deviceView(scope, { host }) {
 }
 
 // ---------- Session log / console ----------
+const logTime = (t) => { const d = new Date(t); return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`; };
+export const logText = (e) => `${logTime(e.t)} ${e.dir} ${e.line}`;
 export function logView(scope) {
-  const pre = h('pre', { class: 'log', 'aria-live': 'off' }, scope.client.log.join('\n'));
-  scope.on(scope.client, 'trace', (e) => {
-    pre.append(`\n${e.detail}`);
-    if (pre.childNodes.length > 600) pre.textContent = scope.client.log.join('\n');
-    pre.scrollTop = pre.scrollHeight;
+  const { client } = scope;
+  const pre = h('pre', { class: 'log', 'aria-live': 'off' });
+  const line = (e) => h('span', { class: `lg lg-${e.dir === '<' ? 'in' : e.dir === '>' ? 'out' : 'info'}${e.kind ? ` lg-${e.kind}` : ''}` }, `${logText(e)}\n`);
+  let follow = true;
+  pre.addEventListener('scroll', () => { follow = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30; });
+  const fill = () => { pre.replaceChildren(...client.log.map(line)); pre.scrollTop = pre.scrollHeight; };
+  scope.on(client, 'trace', (e) => {
+    pre.append(line(e.detail));
+    if (pre.childNodes.length > client.log.length + 200) fill();
+    if (follow) pre.scrollTop = pre.scrollHeight;
   });
+  const stats = h('span', { class: 'hint log-stats' });
+  const showStats = () => {
+    const s = client.logStats;
+    const ago = s.keepLast ? `, last answer ${Math.round((Date.now() - s.keepLast) / 1000)} s ago` : '';
+    stats.textContent = `Keepalive (DeviceName every 5 s): ${s.keep} lines${ago} · meter lines: ${s.meter}`;
+  };
+  const timer = setInterval(showStats, 1000); scope.add(() => clearInterval(timer)); showStats();
+  const check = (label, key) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: client[key], onchange: (e) => { client[key] = e.target.checked; } }), ` ${label}`);
   const input = h('input', { type: 'text', placeholder: 'get "\\\\Preset\\Compressor\\SV\\Threshold"', 'aria-label': 'Raw command', spellcheck: 'false', autocapitalize: 'off' });
-  const send = () => { if (input.value.trim()) { scope.client.raw(input.value.trim()); input.value = ''; } };
+  const send = () => { if (input.value.trim()) { client.raw(input.value.trim()); input.value = ''; } };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-  return panel('Session log', [h('button', { class: 'btn ghost small', type: 'button', onclick: () => copyText(scope.client.log.join('\n')) }, 'Copy log')],
+  fill();
+  return panel('Session log', [
+    h('button', { class: 'btn ghost small', type: 'button', onclick: () => copyText(client.log.map(logText).join('\n')) }, 'Copy log'),
+    h('button', { class: 'btn ghost small', type: 'button', onclick: () => { client.log.length = 0; fill(); } }, 'Clear')],
+    h('div', { class: 'row log-filters' }, check('Show keepalive', 'logKeepalive'), check('Show meters', 'logMeters'), stats),
     pre, h('div', { class: 'row console' }, input, h('button', { class: 'btn', type: 'button', onclick: send }, 'Send')),
-    h('p', { class: 'hint' }, 'Raw commands go straight to the unit. Meter traffic is hidden from this log.'));
+    h('p', { class: 'hint' }, 'Every line to (>) and from (<) the unit since this page loaded, up to the last 5000. Highlighted lines are changes the unit pushed by itself: AFS placing a notch, the front panel, or another app. Keepalive and meter lines are counted, and only kept while shown. Raw commands go straight to the unit.'));
 }
 
 export { BANDS };

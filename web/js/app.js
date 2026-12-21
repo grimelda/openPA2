@@ -114,7 +114,11 @@ function shell() {
   const name = h('span', { class: 'dev-name' }, store.get('last', {}).host || 'PA2');
   const preset = h('span', { class: 'preset-chip' });
   const pill = h('span', { class: 'conn', role: 'status' });
-  s.sub(DEVICE.deviceName, (v) => { name.textContent = v; });
+  // The browser tab is named after the unit (or the demo), so several tabs and windows tell apart.
+  const setTitle = (n) => { document.title = n ? `${n.trim().replace(/\s+/g, ' ')} · openPA2` : 'openPA2'; };
+  setTitle(name.textContent);
+  s.add(() => setTitle(''));
+  s.sub(DEVICE.deviceName, (v) => { name.textContent = v; setTitle(v); });
   let pNum = ''; let mod = false;
   const renderPreset = () => { preset.textContent = pNum ? `Preset ${pNum}${mod ? ' · edited' : ''}` : ''; };
   s.sub(DEVICE.currentPreset, (v) => { pNum = v; renderPreset(); });
