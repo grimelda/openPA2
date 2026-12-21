@@ -459,3 +459,12 @@ select { width: auto; }
 .geq-contour { gap: 12px; }
 .editor > .hint:empty { display: none; }
 .afs-wiz-heading { font: 600 17px var(--cond); }
+.afs-num { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.afs-num input[type=number] { width: 90px; }
+.afs-num output { font-variant-numeric: tabular-nums; min-width: 64px; }
+.log .lg-out { color: var(--muted); }
+.log .lg-push { color: var(--accent); font-weight: 600; }
+.log .lg-info { color: var(--warn, #e0a030); }
+.log .lg-keep, .log .lg-meter { opacity: .5; }
+.log-filters { gap: 8px 16px; }
+.log-stats { margin: 0; font-variant-numeric: tabular-nums; }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { PA2Client } from '../web/js/client.js';
 import { MODULES, DEVICE } from '../web/js/catalog.js';
 import { tokenize, parseLine, parseNumber } from '../web/js/codec.js';
-import { isFixedSlot, isUsed, octavesOfQ } from '../web/js/afs-plan.js';
+import { isFixedSlot, isUsed, octavesOfQ, pickCaught, fixedCountToKeep } from '../web/js/afs-plan.js';
 import { simAfsWizardNext, isAfsWizardState } from '../web/js/afs-wizard.js';
 
 class TcpTransport extends EventTarget {
@@ -38,6 +38,20 @@ assert.equal(simAfsWizardNext('PromptDefaultFilters', { event: 'Next', choice: '
 assert.equal(simAfsWizardNext('GainUp', { event: 'Tick', filtersFull: true }), 'GainStop');
 assert.equal(simAfsWizardNext('GainUp', { event: 'Exit' }), 'Inactive');
 assert.ok(isAfsWizardState('GainUp') && !isAfsWizardState('StartAutoEQ'));
+{
+  const free = { freq: NaN, gain: NaN, q: NaN };
+  const st = Array.from({ length: 12 }, () => ({ ...free }));
+  st[0] = { freq: 44, gain: -6, q: 10 };
+  const before = new Map([[0, 44]]);
+  assert.equal(pickCaught(st, before, 250), -1, 'nothing new yet');
+  st[1] = { freq: 3150, gain: -6, q: 12 }; st[2] = { freq: 247, gain: -6, q: 12 };
+  assert.equal(pickCaught(st, before, 250), 2, 'closest new notch to the target');
+  st[0] = { freq: 252, gain: -9, q: 12 };
+  assert.equal(pickCaught(st, before, 250), 0, 'a slot that moved to a new frequency counts');
+  assert.equal(fixedCountToKeep([2], 0), 10);
+  assert.equal(fixedCountToKeep([11], 4), 4);
+  assert.equal(fixedCountToKeep([], 3), 3);
+}
 console.log('afs helpers ok');
 
 const PORT = 19372;
