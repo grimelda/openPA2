@@ -97,6 +97,8 @@ select { width: auto; }
 .logo { width: 56px; height: 56px; grid-row: span 2; background: url(../icons/icon.svg) center/contain no-repeat; }
 .logo.sm { width: 34px; height: 34px; }
 .scan { display: flex; flex-direction: column; gap: 10px; }
+.scan-btns { display: flex; gap: 8px; }
+.scan-btns .btn { flex: 1; }
 .found { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .device {
   width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; cursor: pointer;
