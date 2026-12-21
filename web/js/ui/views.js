@@ -5,6 +5,7 @@ import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from '
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
 import { xoverSafety } from '../safety.js';
 import { isUsed, isFixedSlot, octavesOfQ } from '../afs-plan.js';
+import { WIZARD, AFS_WIZARD_STATES, isAfsWizardState } from '../afs-wizard.js';
 import { planReorder, pickScratch, runReorder } from '../preset-order.js';
 import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
@@ -297,6 +298,7 @@ export function outputView(scope, band, section) {
 const AFS_SEL_KEY = 'pa2.afssel';
 // A ring-out in progress survives leaving and reopening the page (the PA2 stays in it meanwhile).
 let ringOut = null; // { prevFixed, prevMode, before: Set of slots in use at the start }
+let afsWizardBefore = null; // slots in use when the PA2's wizard was started from here
 export function afsView(scope) {
   const { client } = scope;
   const m = MODULES.afs;
@@ -354,28 +356,35 @@ export function afsView(scope) {
   if (ringOut) ringStep = 'running';
   const foundEl = h('p', { class: 'afs-ring-found' });
   function renderFound() {
-    if (!ringOut) return;
-    const fresh = usedSlots().filter((i) => !ringOut.before.has(i)).sort((a, b) => st[a].freq - st[b].freq);
+    const before = ringOut?.before || afsWizardBefore;
+    if (!before) return;
+    const fresh = usedSlots().filter((i) => !before.has(i)).sort((a, b) => st[a].freq - st[b].freq);
     const free = 12 - usedSlots().length;
     foundEl.textContent = fresh.length
       ? `Found ${fresh.length}: ${fresh.map((i) => formatDisplay(st[i].freq, 'hz')).join(', ')} · ${free} filter${free === 1 ? '' : 's'} left`
       : `Listening… no feedback caught yet · ${free} filter${free === 1 ? '' : 's'} left`;
-    if (free === 0) foundEl.textContent += '. All filters are used: lower the faders and press Done.';
+    if (free === 0) foundEl.textContent += '. All filters are used: lower the faders.';
   }
   function renderRing() {
     if (ringOut) ringStep = 'running';
     else if (ringStep === 'running') ringStep = 'idle';
     ringEl.dataset.step = ringStep;
     if (ringStep === 'idle') {
+      if (wizState && wizState !== 'Inactive') {
+        if (isAfsWizardState(wizState)) { renderWizard(); return; }
+        ringEl.replaceChildren(h('span', { class: 'hint' }, `Another wizard is running on the PA2 (${wizState}). Finish it there first.`));
+        return;
+      }
       ringEl.replaceChildren(
-        h('button', { class: 'btn', type: 'button', onclick: () => { ringStep = 'prepare'; renderRing(); } }, 'Ring out…'),
-        h('span', { class: 'hint' }, 'Let AFS find the feedback frequencies and notch them as fixed filters, like the PA2’s AFS wizard.'));
+        h('button', { class: 'btn', type: 'button', onclick: startWizard }, 'AFS wizard…'),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ringStep = 'prepare'; renderRing(); } }, 'Manual ring-out…'),
+        h('span', { class: 'hint' }, 'The PA2’s own wizard: it sets the fixed filters while you raise the faders, then switches AFS to Live. Manual ring-out does the same steps from here.'));
       return;
     }
     if (ringStep === 'prepare') {
       let fresh = false;
       ringEl.replaceChildren(
-        h('h3', {}, 'Ring out'),
+        h('h3', {}, 'Manual ring-out'),
         h('ol', {},
           h('li', {}, 'Set up mics and monitors as for the show, and keep the mics quiet.'),
           h('li', {}, 'Turn the mic channels or main faders down to a safe level.'),
@@ -388,13 +397,54 @@ export function afsView(scope) {
     }
     renderFound();
     ringEl.replaceChildren(
-      h('h3', {}, 'Ring out: listening'),
+      h('h3', {}, 'Manual ring-out: listening'),
       h('p', {}, 'Raise the faders slowly. When a tone starts to ring, AFS notches it within a moment; keep going. Stop about 5 dB above your show level, or when the filters run out. Feedback can get loud: go slowly and keep a hand on the fader.'),
       foundEl,
       h('div', { class: 'row' },
         h('button', { class: 'btn primary', type: 'button', onclick: finishRing }, 'Done'),
         h('button', { class: 'btn ghost', type: 'button', onclick: cancelRing }, 'Cancel')),
       h('p', { class: 'hint' }, 'Done keeps what was found as fixed filters, sets the rest to Live and switches AFS to Live. Bring the faders back to show level first.'));
+  }
+
+  // ---- the PA2's own AFS wizard (afs-wizard.js) ----
+  let wizState = ''; let wizStartTimer = 0;
+  scope.add(() => clearTimeout(wizStartTimer));
+  const wizEvent = (e) => client.set(WIZARD.event, e);
+  function startWizard() {
+    afsWizardBefore = new Set(usedSlots());
+    client.set(WIZARD.state, 'StartAFS');
+    clearTimeout(wizStartTimer);
+    wizStartTimer = setTimeout(() => {
+      if (scope.alive !== false && !isAfsWizardState(wizState)) toast('The PA2 didn’t start its AFS wizard. Use Manual ring-out instead.', 'warn');
+    }, 4000);
+  }
+  function renderWizard() {
+    const w = AFS_WIZARD_STATES[wizState];
+    const btn = (text, onclick, cls = 'btn') => h('button', { class: cls, type: 'button', onclick }, text);
+    const answer = (v) => { client.set(WIZARD.choice, v); wizEvent('Next'); };
+    let body = null; let actions = [];
+    switch (w.kind) {
+      case 'next': actions = [btn('Done, next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'yesno': actions = [btn('Yes', () => answer('Yes'), 'btn primary'), btn('No', () => answer('No'))]; break;
+      case 'filters': body = fader(scope, m.fixed); actions = [btn('Next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'type': body = choice(scope, m.content); actions = [btn('Next', () => wizEvent('Next'), 'btn primary')]; break;
+      case 'gainup':
+        body = h('div', {}, h('p', {}, 'AFS notches each ring as a fixed filter; new ones light up on the graph. Feedback can get loud: go slowly and keep a hand on the fader. The PA2 moves on by itself when the fixed filters are full.'), foundEl);
+        actions = [btn('Stop here', () => wizEvent('Next'), 'btn primary')];
+        break;
+      case 'done': actions = [btn('Close', () => { afsWizardBefore = null; renderRing(); refresh(); }, 'btn primary')]; break;
+      default: body = h('p', { class: 'hint' }, 'Waiting for the PA2…');
+    }
+    if (w.kind === 'gainup') renderFound();
+    const back = !['StartAFS', 'AFSComplete', 'GainStop'].includes(wizState) ? btn('Back', () => wizEvent('Previous'), 'btn ghost') : null;
+    const exit = w.kind !== 'done' ? btn('Exit wizard', () => wizEvent('Exit'), 'btn ghost') : null;
+    ringEl.dataset.step = 'wizard';
+    ringEl.replaceChildren(
+      h('h3', {}, 'AFS wizard'),
+      h('p', { class: 'afs-wiz-heading' }, w.heading),
+      body,
+      h('div', { class: 'row' }, ...actions, back, exit),
+      h('p', { class: 'hint' }, 'This runs on the PA2 itself, the same wizard as in the official app and on the front panel.'));
   }
 
   // ---- chips + selected notch ----
@@ -409,7 +459,7 @@ export function afsView(scope) {
     const nFixed = used.filter(isFixed).length;
     countEl.textContent = `${used.length} of 12 in use · ${nFixed} fixed, ${used.length - nFixed} live · ${fixed ? `slots ${13 - fixed}–12 fixed` : 'all live'}${mode ? ` · ${mode} mode` : ''}`;
     chipsEl.replaceChildren(...used.map((i) => h('button', {
-      type: 'button', role: 'tab', class: `afs-chip ${isFixed(i) ? 'fixed' : 'live'}${ringOut && !ringOut.before.has(i) ? ' new' : ''}`, 'aria-selected': String(i === sel),
+      type: 'button', role: 'tab', class: `afs-chip ${isFixed(i) ? 'fixed' : 'live'}${(ringOut?.before || afsWizardBefore) && !(ringOut?.before || afsWizardBefore).has(i) ? ' new' : ''}`, 'aria-selected': String(i === sel),
       style: { '--band': bandColor(i) }, onclick: () => select(i),
       title: `Filter ${i + 1}, ${isFixed(i) ? 'fixed' : 'live'}`,
     }, h('span', { class: 'chip-n' }, String(i + 1)),
@@ -459,6 +509,16 @@ export function afsView(scope) {
   scope.sub(m.fixed.path, (v) => { fixed = Math.max(0, Math.min(12, parseInt(v, 10) || 0)); refresh(); });
   scope.sub(m.mode.path, (v) => { mode = v; refresh(); });
   renderPanel(); renderRing();
+  scope.sub(WIZARD.state, (v) => {
+    if (v === 'Inactive' && isAfsWizardState(wizState)) {
+      toast(wizState === 'AFSComplete' ? 'AFS wizard complete: fixed filters set, AFS is Live.' : 'AFS wizard closed.');
+      afsWizardBefore = null;
+    }
+    wizState = v;
+    if (isAfsWizardState(v)) clearTimeout(wizStartTimer);
+    if (ringStep !== 'prepare' && !ringOut) renderRing();
+    refresh();
+  });
 
   return h('section', { class: 'editor afs' },
     h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),

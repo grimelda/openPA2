@@ -6,6 +6,7 @@ import { PA2Client } from '../web/js/client.js';
 import { MODULES, DEVICE } from '../web/js/catalog.js';
 import { tokenize, parseLine, parseNumber } from '../web/js/codec.js';
 import { isFixedSlot, isUsed, octavesOfQ } from '../web/js/afs-plan.js';
+import { simAfsWizardNext, isAfsWizardState } from '../web/js/afs-wizard.js';
 
 class TcpTransport extends EventTarget {
   open(host, port) {
@@ -32,6 +33,11 @@ assert.equal(isFixedSlot(11, 1), true); assert.equal(isFixedSlot(10, 1), false);
 assert.equal(isUsed({ freq: parseNumber('-', 'hz'), gain: parseNumber('-', 'db'), q: NaN }), false);
 assert.equal(isUsed({ freq: 630, gain: -6, q: 40 }), true);
 assert.ok(Math.abs(octavesOfQ(1.41) - 1) < 0.01);
+assert.equal(simAfsWizardNext('PromptDefaultFilters', { event: 'Next', choice: 'No' }), 'SetFilters');
+assert.equal(simAfsWizardNext('PromptDefaultFilters', { event: 'Next', choice: 'Yes' }), 'SetType');
+assert.equal(simAfsWizardNext('GainUp', { event: 'Tick', filtersFull: true }), 'GainStop');
+assert.equal(simAfsWizardNext('GainUp', { event: 'Exit' }), 'Inactive');
+assert.ok(isAfsWizardState('GainUp') && !isAfsWizardState('StartAutoEQ'));
 console.log('afs helpers ok');
 
 const PORT = 19372;

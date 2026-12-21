@@ -458,3 +458,4 @@ select { width: auto; }
 .layer-stack > .layer { border-left: 0; padding-left: 0; }
 .geq-contour { gap: 12px; }
 .editor > .hint:empty { display: none; }
+.afs-wiz-heading { font: 600 17px var(--cond); }
