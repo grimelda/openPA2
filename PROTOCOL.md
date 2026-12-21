@@ -155,3 +155,7 @@ Node bridge (WebSocket at `/ws`) or the Android shell (`window.PA2Native.post(js
 
 Open **Log** in the app. It shows every line sent and received (except meter traffic) and lets you send raw commands.
 Copy the log into an issue if a control doesn't behave, together with your firmware version.
+
+If the front panel stops responding after the app disconnects, `tools/pa2-hangup-test.mjs` hangs up in each
+of four ways (`clean`, `abrupt`, `reset`, `vanish`) so you can tell which one the unit can't handle.
+The app now unsubscribes everything and closes gently on Disconnect.
