@@ -189,14 +189,16 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     const i = hit(e);
     if (i < 0) return;
     selected = i; onSelect?.(i); draw();
-    drag = { i, id: e.pointerId }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
+    // Remember where the dot was grabbed, so it doesn't jump to the finger.
+    const r = canvas.getBoundingClientRect(); const b = state[i];
+    drag = { i, id: e.pointerId, dx: xOf(b.freq, r.width) - (e.clientX - r.left), dy: yOf(Math.max(-range, Math.min(range, b.gain)), r.height) - (e.clientY - r.top) }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     bumpArm();
     const r = canvas.getBoundingClientRect();
-    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left, r.width)));
-    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top)) / (r.height / 2 - 10)) * range));
+    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left + drag.dx, r.width)));
+    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top + drag.dy)) / (r.height / 2 - 10)) * range));
     const b = state[drag.i]; const band = bands[drag.i];
     const fr = f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
     const gr = Math.round(g * 2) / 2;
@@ -655,17 +657,19 @@ export function xoverGraph(scope, opts) {
       opts.onSelect(bi); draw(); return;
     }
     if (hd.i !== opts.selected()) opts.onSelect(hd.i);
-    drag = hd; canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
+    // Drag from where the handle was grabbed. A gain below the graph starts from its real level, not the edge.
+    const y0 = hd.kind === 'gain' && Number.isFinite(st[hd.i].gain) ? yOf(Math.max(-60, st[hd.i].gain), pt.h) : hd.y;
+    drag = { ...hd, dx: hd.x - pt.x, dy: y0 - pt.y }; canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     bumpArm();
     const pt = local(e);
     if (drag.kind === 'gain') {
-      const db = Math.round(Math.max(-60, Math.min(20, dbOf(pt.y, pt.h))) * 2) / 2;
+      const db = Math.round(Math.max(-60, Math.min(20, dbOf(pt.y + drag.dy, pt.h))) * 2) / 2;
       opts.onGain(drag.i, db);
     } else {
-      const f = Math.min(20000, Math.max(16, fOf(pt.x, pt.w)));
+      const f = Math.min(20000, Math.max(16, fOf(pt.x + drag.dx, pt.w)));
       const fr = f < 100 ? Math.round(f) : f < 1000 ? Math.round(f / 5) * 5 : Math.round(f / 50) * 50;
       opts.onFreq(drag.i, drag.kind, fr);
     }
