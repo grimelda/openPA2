@@ -3,6 +3,7 @@ import { parseNumber, formatDisplay, formatForDevice } from '../codec.js';
 import { h, armGate, isArmed, bumpArm } from './widgets.js';
 import { MODULES, GEQ_HZ } from '../catalog.js';
 import { octavesOfQ } from '../afs-plan.js';
+import { FULL_RANGE, passRange, viewRange } from '../peq-range.js';
 
 /** One colour per EQ band / AFS filter, equal in lightness so none dominates on the dark panel. */
 export const BAND_COLORS = ['#ff8a5b', '#ffd166', '#a8e063', '#4fd1a5', '#4fc3f7', '#8fa2ff', '#c792ff', '#f28bd2',
@@ -27,7 +28,7 @@ export function rtaFeed(scope, onChange) {
 }
 
 /** Faint RTA bars behind a log-frequency graph, or a quiet note when there's no RTA signal. */
-function drawRta(ctx, w, hh, feed, columns = null) {
+function drawRta(ctx, w, hh, feed, columns = null, view = FULL_RANGE) {
   if (!feed) return;
   if (!feed.live) {
     ctx.font = '500 12px "Barlow", sans-serif'; ctx.fillStyle = css('--muted'); ctx.globalAlpha = 0.7;
@@ -39,7 +40,7 @@ function drawRta(ctx, w, hh, feed, columns = null) {
     const n = Math.max(0, Math.min(1, (db - RTA_FLOOR) / (RTA_TOP - RTA_FLOOR)));
     let x0; let x1;
     if (columns) { x0 = i * (w / columns); x1 = x0 + w / columns; } else {
-      x0 = xOf(GEQ_HZ[i] / 2 ** (1 / 6), w); x1 = xOf(GEQ_HZ[i] * 2 ** (1 / 6), w);
+      x0 = xOf(GEQ_HZ[i] / 2 ** (1 / 6), w, view); x1 = xOf(GEQ_HZ[i] * 2 ** (1 / 6), w, view);
     }
     ctx.fillRect(x0 + 1, hh - n * hh, Math.max(1, x1 - x0 - 2), n * hh);
   });
@@ -48,11 +49,11 @@ function drawRta(ctx, w, hh, feed, columns = null) {
 }
 
 const FS = 48000;
-const FMIN = 20; const FMAX = 20000;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-export function xOf(f, w) { return (Math.log(f / FMIN) / Math.log(FMAX / FMIN)) * w; }
-export function fOf(x, w) { return FMIN * (FMAX / FMIN) ** (x / w); }
+/** Frequency ↔ x on a log axis. view: the {lo, hi} Hz shown, the full spectrum by default. */
+export function xOf(f, w, { lo, hi } = FULL_RANGE) { return (Math.log(f / lo) / Math.log(hi / lo)) * w; }
+export function fOf(x, w, { lo, hi } = FULL_RANGE) { return lo * (hi / lo) ** (x / w); }
 
 /** Magnitude (dB) of one PEQ band at frequency f, from the RBJ audio-EQ cookbook. */
 export function bandDb(b, f) {
@@ -94,16 +95,30 @@ function setupCanvas(canvas) {
   return { ctx, w, h: hgt };
 }
 
-function grid(ctx, w, hh, range, yOf) {
+// Frequency lines and labels. Zoomed in, there is room for more of them: the most useful numbers get
+// their label first, and any label that would touch another is left out.
+function freqGrid(ctx, w, hh, view) {
+  const zoomed = view.hi / view.lo < 900;
+  const taken = [];
+  for (const m of zoomed ? [1, 2, 5, 3, 7, 1.5, 4, 6, 8, 9] : [1, 2, 5]) {
+    for (const dec of [10, 100, 1000, 10000]) {
+      const f = m * dec;
+      if (f < view.lo || f > view.hi) continue;
+      const x = Math.round(xOf(f, w, view)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke();
+      if (f <= 20 || f >= 20000 || x > w - 24 || (x < 22 && view.lo > 20) || taken.some((t) => Math.abs(t - x) < 28)) continue;
+      taken.push(x);
+      ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4);
+    }
+  }
+}
+
+function grid(ctx, w, hh, range, yOf, view) {
   ctx.lineWidth = 1;
   ctx.strokeStyle = css('--grid');
   ctx.fillStyle = css('--muted');
   ctx.font = '500 11px "Barlow Condensed", sans-serif';
-  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
-    const x = Math.round(xOf(f, w)) + 0.5;
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke();
-    if (f > 20 && f < 20000) ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4);
-  }
+  freqGrid(ctx, w, hh, view);
   for (let d = -range; d <= range; d += range / 2) {
     const y = Math.round(yOf(d)) + 0.5;
     ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid');
@@ -115,11 +130,13 @@ function grid(ctx, w, hh, range, yOf) {
 /**
  * Parametric EQ graph with draggable band handles (drag = freq/gain, wheel or pinch = Q).
  * bands: catalog PEQ bands. onSelect(i) when a handle is picked.
+ * canvas.setPass(hp, lp) and canvas.setMargin(m) zoom the graph to the crossover range (peq-range.js).
  */
 export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta = true } = {}) {
   const canvas = h('canvas', { class: 'graph', 'aria-label': 'Parametric EQ response. Drag the numbered points to change frequency and gain.' });
   const state = bands.map(() => ({ type: 'Bell', freq: NaN, q: 1, slope: 12, gain: 0 }));
   let enabled = true; let selected = 0; let drag = null; let raf = 0;
+  let pass = { ...FULL_RANGE }; let margin = null; let view = { ...FULL_RANGE };
   const yOf = (db, hh) => hh / 2 - (db / range) * (hh / 2 - 10);
   bands.forEach((b, i) => {
     scope.sub(b.type.path, (v) => { state[i].type = v; draw(); });
@@ -135,25 +152,31 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
   function paint() {
     if (!canvas.isConnected) return;
     const { ctx, w, h: hh } = setupCanvas(canvas);
-    drawRta(ctx, w, hh, feed);
-    grid(ctx, w, hh, range, (d) => yOf(d, hh));
+    // Zoomed in, the margins beyond the crossover points are dimmed.
+    if (margin != null) {
+      const xl = Math.max(0, xOf(pass.lo, w, view)); const xr = Math.min(w, xOf(pass.hi, w, view));
+      ctx.fillStyle = css('--bg'); ctx.globalAlpha = 0.5;
+      ctx.fillRect(0, 0, xl, hh); ctx.fillRect(xr, 0, w - xr, hh); ctx.globalAlpha = 1;
+    }
+    drawRta(ctx, w, hh, feed, null, view);
+    grid(ctx, w, hh, range, (d) => yOf(d, hh), view);
     // Each band in its own colour: a shaded area between 0 dB and its curve, the selected one strongest.
     const y0 = yOf(0, hh);
     state.forEach((b, i) => {
       if (!Number.isFinite(b.freq) || Math.abs(b.gain) < 0.05) return;
       const col = bandColor(i);
       ctx.beginPath(); ctx.moveTo(0, y0);
-      for (let x = 0; x <= w; x += 2) ctx.lineTo(x, yOf(bandDb(b, fOf(x, w)), hh));
+      for (let x = 0; x <= w; x += 2) ctx.lineTo(x, yOf(bandDb(b, fOf(x, w, view)), hh));
       ctx.lineTo(w, y0); ctx.closePath();
       ctx.fillStyle = withAlpha(col, i === selected ? 0.32 : 0.14); ctx.fill();
       ctx.beginPath();
-      for (let x = 0; x <= w; x += 2) { const y = yOf(bandDb(b, fOf(x, w)), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+      for (let x = 0; x <= w; x += 2) { const y = yOf(bandDb(b, fOf(x, w, view)), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
       ctx.strokeStyle = withAlpha(col, i === selected ? 1 : 0.7); ctx.lineWidth = i === selected ? 1.75 : 1; ctx.stroke();
     });
     // sum
     ctx.beginPath();
     for (let x = 0; x <= w; x += 1.5) {
-      const f = fOf(x, w);
+      const f = fOf(x, w, view);
       const db = state.reduce((s, b) => s + bandDb(b, f), 0);
       const y = yOf(Math.max(-range, Math.min(range, db)), hh);
       x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
@@ -162,25 +185,35 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     ctx.lineWidth = 2.25; ctx.stroke();
     // handles
     ctx.font = '700 11px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    state.forEach((b, i) => {
+    // The selected band is drawn last, so it stays readable where handles overlap.
+    [...state.keys()].sort((a, b) => (a === selected) - (b === selected)).forEach((i) => {
+      const b = state[i];
       if (!Number.isFinite(b.freq)) return;
-      const x = xOf(b.freq, w); const y = yOf(Math.max(-range, Math.min(range, b.gain)), hh);
-      ctx.beginPath(); ctx.arc(x, y, i === selected ? 11 : 9, 0, Math.PI * 2);
+      const { x, y, side } = handleAt(b, w, hh); const rad = i === selected ? 11 : 9;
+      ctx.beginPath();
+      // A band outside the zoomed range waits at the edge, pointing to where it is.
+      if (side) { ctx.moveTo(x + side * (rad + 3), y); ctx.lineTo(x - side * rad, y - rad); ctx.lineTo(x - side * rad, y + rad); ctx.closePath(); } else ctx.arc(x, y, rad, 0, Math.PI * 2);
       ctx.fillStyle = bandColor(i); ctx.fill();
       if (i === selected) { ctx.lineWidth = 2.5; ctx.strokeStyle = css('--text'); ctx.stroke(); }
       ctx.fillStyle = '#161b21';
-      ctx.fillText(String(i + 1), x, y + 0.5);
+      ctx.fillText(String(i + 1), x - side * 3, y + 0.5);
     });
     ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
   }
 
+  /** Where a band's handle sits; side is -1 or 1 when its frequency is off the left or right edge. */
+  function handleAt(b, w, hh) {
+    const side = b.freq < view.lo ? -1 : b.freq > view.hi ? 1 : 0;
+    return { x: side < 0 ? 15 : side > 0 ? w - 15 : xOf(b.freq, w, view), y: yOf(Math.max(-range, Math.min(range, b.gain)), hh), side };
+  }
   const hit = (e) => {
     const r = canvas.getBoundingClientRect(); const x = e.clientX - r.left; const y = e.clientY - r.top;
     let best = -1; let bd = 28 * 28;
     state.forEach((b, i) => {
       if (!Number.isFinite(b.freq)) return;
-      const dx = xOf(b.freq, r.width) - x; const dy = yOf(Math.max(-range, Math.min(range, b.gain)), r.height) - y;
-      if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = i; }
+      const at = handleAt(b, r.width, r.height);
+      const d = (at.x - x) ** 2 + (at.y - y) ** 2;
+      if (d < bd || (d === bd && i === selected)) { bd = d; best = i; }
     });
     return best;
   };
@@ -189,16 +222,21 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     const i = hit(e);
     if (i < 0) return;
     selected = i; onSelect?.(i); draw();
-    drag = { i, id: e.pointerId }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
+    // Drag from where the handle is, not from where the finger landed on it.
+    const r = canvas.getBoundingClientRect(); const at = handleAt(state[i], r.width, r.height);
+    drag = { i, id: e.pointerId, dx: at.x - (e.clientX - r.left), dy: at.y - (e.clientY - r.top), side: at.side, x0: at.x }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     bumpArm();
     const r = canvas.getBoundingClientRect();
-    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left, r.width)));
-    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top)) / (r.height / 2 - 10)) * range));
+    const x = e.clientX - r.left + drag.dx; const y = e.clientY - r.top + drag.dy;
+    const f = Math.min(view.hi, Math.max(view.lo, fOf(x, r.width, view)));
+    const g = Math.max(-range, Math.min(range, ((r.height / 2 - y) / (r.height / 2 - 10)) * range));
     const b = state[drag.i]; const band = bands[drag.i];
-    const fr = f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
+    // A band parked at the edge keeps its frequency until it is clearly pulled into the graph.
+    if (drag.side && (drag.x0 - x) * drag.side > 12) drag.side = 0;
+    const fr = drag.side ? b.freq : f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
     const gr = Math.round(g * 2) / 2;
     if (fr !== b.freq) { b.freq = fr; scope.client.set(band.freq.path, formatForDevice(fr, 'hz')); }
     if (gr !== b.gain) { b.gain = gr; scope.client.set(band.gain.path, formatForDevice(gr, 'db')); }
@@ -218,6 +256,9 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     draw();
   }, { passive: false });
   const ro = new ResizeObserver(draw); ro.observe(canvas); scope.add(() => ro.disconnect());
+  const zoom = () => { view = viewRange(pass, margin); drag = null; draw(); };
+  canvas.setPass = (hpFreq, lpFreq) => { pass = passRange(hpFreq, lpFreq); zoom(); };
+  canvas.setMargin = (m) => { margin = m; zoom(); };
   canvas.select = (i) => { selected = i; draw(); };
   canvas.describe = (i) => `${state[i].type} ${formatDisplay(state[i].freq, 'hz')} ${formatDisplay(state[i].gain, 'db')}`;
   return canvas;

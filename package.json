@@ -9,7 +9,7 @@
     "start": "node bridge/pa2-bridge.mjs",
     "start:lan": "node bridge/pa2-bridge.mjs --lan",
     "sim": "node sim/pa2-sim.mjs",
-    "test": "node test/client.test.mjs && node test/presets.test.mjs",
+    "test": "node test/client.test.mjs && node test/presets.test.mjs && node test/peq-range.test.mjs",
     "apk": "bash tools/build-apk.sh",
     "standalone": "node tools/build-standalone.mjs"
   }

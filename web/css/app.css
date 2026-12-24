@@ -74,6 +74,10 @@ select { width: auto; }
   text-decoration: none; border-right: 1px solid var(--line); min-height: 38px; display: inline-flex; align-items: center;
 }
 .seg > *:last-child { border-right: 0; }
+/* Output page: section tabs, with the PEQ graph's range on the right */
+.out-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.seg.mini { border-color: transparent; }
+.seg.mini > * { padding: 4px 7px; min-height: 32px; font-size: 13px; border-right: 0; }
 .seg > [aria-checked=true], .seg > [aria-selected=true] { background: var(--raise); color: var(--accent); }
 
 /* Toggle with an LED, like the switches on the unit */

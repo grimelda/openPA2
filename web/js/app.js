@@ -258,7 +258,7 @@ function route() {
       case 'comp': view = V.compView(viewScope); break;
       case 'indelay': view = V.inDelayView(viewScope); break;
       case 'xover': view = V.xoverView(viewScope, cfg); break;
-      case 'out': view = V.outputView(viewScope, cfg.outputs.includes(parts[1]) ? parts[1] : 'High', parts[2] || 'peq'); break;
+      case 'out': view = V.outputView(viewScope, cfg.outputs.includes(parts[1]) ? parts[1] : 'High', parts[2] || 'peq', cfg); break;
       case 'rta': view = V.rtaView(viewScope); break;
       case 'presets': view = V.presetsView(viewScope, { currentPath: DEVICE.currentPreset, modifiedPath: DEVICE.presetModified }); break;
       case 'device': view = V.deviceView(viewScope, { host: client.host }); break;
