@@ -189,16 +189,14 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
     const i = hit(e);
     if (i < 0) return;
     selected = i; onSelect?.(i); draw();
-    // Remember where the dot was grabbed, so it doesn't jump to the finger.
-    const r = canvas.getBoundingClientRect(); const b = state[i];
-    drag = { i, id: e.pointerId, dx: xOf(b.freq, r.width) - (e.clientX - r.left), dy: yOf(Math.max(-range, Math.min(range, b.gain)), r.height) - (e.clientY - r.top) }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
+    drag = { i, id: e.pointerId }; canvas.setPointerCapture(e.pointerId); e.preventDefault();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     bumpArm();
     const r = canvas.getBoundingClientRect();
-    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left + drag.dx, r.width)));
-    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top + drag.dy)) / (r.height / 2 - 10)) * range));
+    const f = Math.min(20000, Math.max(20, fOf(e.clientX - r.left, r.width)));
+    const g = Math.max(-range, Math.min(range, ((r.height / 2 - (e.clientY - r.top)) / (r.height / 2 - 10)) * range));
     const b = state[drag.i]; const band = bands[drag.i];
     const fr = f < 100 ? Math.round(f * 2) / 2 : f < 1000 ? Math.round(f) : Math.round(f / 10) * 10;
     const gr = Math.round(g * 2) / 2;
