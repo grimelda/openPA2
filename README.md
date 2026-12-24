@@ -35,7 +35,7 @@ from the PA2's front panel. Their results show up here and can be edited.
 
 ## No accidental changes
 
-Sliders, EQ graphs and the GEQ drawing surface ignore a passing swipe or scroll. On touch, tap a control once to arm it (it lights up), then drag; it disarms when you tap elsewhere or after 6 s. With a mouse, click-drag works directly, and the scroll wheel only adjusts a control you've clicked or tabbed to.
+Sliders, EQ graphs and the GEQ drawing surface ignore a passing swipe or scroll. On touch, tap a control once to arm it (it lights up), then drag; it disarms when you tap elsewhere or after 6 s. With a mouse, click-drag works directly, and the scroll wheel only adjusts a control you've clicked or tabbed to. Dragging is relative: press anywhere on a slider's bar to grab it, and only your movement from there changes the value.
 
 ## Speaker protection on the crossover
 

@@ -83,13 +83,13 @@ export function fromNorm(p, n) {
 
 // ---------- Fader ----------
 // Pointer-driven fader (horizontal or vertical) with keyboard, wheel, fine-adjust (Shift / two fingers)
-// and double-click reset. Writes through the client, which coalesces bursts.
+// and double-click reset to centre. Writes through the client, which coalesces bursts.
 /**
  * guard (optional), for parameters that can damage loudspeakers:
  *   locked()          → true blocks all input (onLocked() is called to explain why)
  *   softMin() / softMax() → protective limit; dragging stops there, typed values past it need confirmation
  *   limitText(v)      → the confirmation question for going past the limit
- *   maxJump           → an increase bigger than this (in display units) from a click/typed value needs confirmation
+ *   maxJump           → an increase bigger than this (in display units) from a typed value or double-click needs confirmation
  *   slew              → increases larger than this are ramped in steps of this size (≈80 ms apart)
  */
 export function fader(scope, p, { vertical = false, compact = false, label = p.label, onValue, guard = null, sender = null, format = null } = {}) {
@@ -121,7 +121,7 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
   let allowPastLimit = false; let ramp = null;
   // sender: for app-side controls (e.g. the crossover master) that aren't a single device parameter.
   const send = sender || ((v) => scope.client.set(p.path, formatForDevice(v, p.unit)));
-  // jump = a discrete change (click on track, typed value, double-click, page keys), not a drag step.
+  // jump = a discrete change (typed value, double-click, page keys), not a drag step.
   const commit = (v, jump = false) => {
     if (guard) {
       if (guard.locked?.()) { guard.onLocked?.(); render(); return; }
@@ -162,35 +162,41 @@ export function fader(scope, p, { vertical = false, compact = false, label = p.l
     render(); onValue?.(value);
   });
 
-  let start = null;
-  const posToNorm = (e) => {
-    const r = track.getBoundingClientRect();
-    return vertical ? 1 - (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
-  };
+  // Drags are relative: pressing anywhere on the fader grabs it where it stands, and only movement
+  // from there changes the value. Shift = 10x finer.
+  let start = null; let presses = 0;
+  const DEAD_PX = 3; // finger jitter during a tap or hold isn't a drag
+  const along = (e) => (vertical ? -e.clientY : e.clientX);
   el.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    if (!armGate(el, e)) return; // first tap only arms, so a swipe past the fader can't move it
-    el.setPointerCapture(e.pointerId); dragging = true; el.classList.add('active');
-    const startNorm = Number.isFinite(value) ? toNorm(p, value) : posToNorm(e);
-    // Relative drag (no jump on touch); Shift = 10x finer.
-    start = { x: e.clientX, y: e.clientY, n: e.target === track || e.target === fill ? posToNorm(e) : startNorm };
-    if (e.target === track || e.target === fill) commit(fromNorm(p, start.n), true);
+    if (e.button !== 0 || start) return;
+    if (!armGate(el, e)) { presses = 0; return; } // first tap only arms, so a swipe past the fader can't move it
+    presses++;
     e.preventDefault();
+    if (!outState && Number.isNaN(value)) { toast(`${label}: not read from the unit yet. Tap the value to type one.`); return; }
+    el.setPointerCapture(e.pointerId); dragging = true; el.classList.add('active');
+    start = { id: e.pointerId, at: along(e), n: outState ? (outState === 'low' ? 0 : 1) : toNorm(p, value), fine: e.shiftKey, moved: false };
   });
   el.addEventListener('pointermove', (e) => {
-    if (!start) return;
-    const r = track.getBoundingClientRect();
-    const span = vertical ? r.height : r.width;
-    const d = vertical ? (start.y - e.clientY) : (e.clientX - start.x);
-    const fine = e.shiftKey ? 0.1 : 1;
-    const v = fromNorm(p, start.n + (d / span) * fine);
+    if (e.pointerId !== start?.id) return;
     bumpArm();
+    const at = along(e);
+    if (!start.moved) {
+      if (Math.abs(at - start.at) < DEAD_PX) return;
+      start.moved = true; start.at += Math.sign(at - start.at) * DEAD_PX;
+    }
+    const r = track.getBoundingClientRect();
+    const norm = () => start.n + ((at - start.at) / (vertical ? r.height : r.width)) * (start.fine ? 0.1 : 1);
+    // Pressing or releasing Shift mid-drag continues from here instead of rescaling the whole drag.
+    if (e.shiftKey !== start.fine) { start.n = norm(); start.at = at; start.fine = e.shiftKey; }
+    const v = fromNorm(p, norm());
     if (v !== value) commit(v);
   });
-  const end = () => { start = null; dragging = false; el.classList.remove('active'); };
+  const end = (e) => { if (e.pointerId !== start?.id) return; start = null; dragging = false; el.classList.remove('active'); };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
-  el.addEventListener('dblclick', () => { if (isArmed(el)) commit(p.center ?? p.min, true); });
+  // Double-click returns to the centre (0 dB). Controls without one don't reset: their minimum (20 Hz, −∞)
+  // would be a huge jump. The tap that arms a touch control doesn't count as the first of the two.
+  el.addEventListener('dblclick', () => { if (p.center !== undefined && presses >= 2) commit(p.center, true); });
   el.addEventListener('focus', () => arm(el));
   el.addEventListener('keydown', (e) => {
     const big = e.shiftKey ? 10 : 1;

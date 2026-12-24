@@ -655,17 +655,19 @@ export function xoverGraph(scope, opts) {
       opts.onSelect(bi); draw(); return;
     }
     if (hd.i !== opts.selected()) opts.onSelect(hd.i);
-    drag = hd; canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
+    // Drag from where the handle was grabbed. A gain below the graph starts from its real level, not the edge.
+    const y0 = hd.kind === 'gain' && Number.isFinite(st[hd.i].gain) ? yOf(Math.max(-60, st[hd.i].gain), pt.h) : hd.y;
+    drag = { ...hd, dx: hd.x - pt.x, dy: y0 - pt.y }; canvas.setPointerCapture(e.pointerId); e.preventDefault(); draw();
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!drag) return;
     bumpArm();
     const pt = local(e);
     if (drag.kind === 'gain') {
-      const db = Math.round(Math.max(-60, Math.min(20, dbOf(pt.y, pt.h))) * 2) / 2;
+      const db = Math.round(Math.max(-60, Math.min(20, dbOf(pt.y + drag.dy, pt.h))) * 2) / 2;
       opts.onGain(drag.i, db);
     } else {
-      const f = Math.min(20000, Math.max(16, fOf(pt.x, pt.w)));
+      const f = Math.min(20000, Math.max(16, fOf(pt.x + drag.dx, pt.w)));
       const fr = f < 100 ? Math.round(f) : f < 1000 ? Math.round(f / 5) * 5 : Math.round(f / 50) * 50;
       opts.onFreq(drag.i, drag.kind, fr);
     }
