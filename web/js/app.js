@@ -26,6 +26,13 @@ const cfg = {
 let viewScope = null; let shellScope = null;
 
 // ---------- connection screen ----------
+// Only the Android app reports its own addresses.
+function nothingFound(own) {
+  if (!own) return 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+  if (!own.length) return 'This phone isn’t on Wi-Fi. Join the PA2’s network, and stay connected if Android warns that it has no internet.';
+  return `No PA2 answered. This phone’s address is ${own.join(' and ')}. The PA2’s is under Utility → System Info: if it starts differently, they’re on different networks. If not, type it below.`;
+}
+
 function connectScreen(message) {
   const found = h('ul', { class: 'found', 'aria-live': 'polite' });
   const last = store.get('last', {});
@@ -66,14 +73,15 @@ function connectScreen(message) {
       const d = e.detail;
       if (d.model && !/PA2/i.test(d.model)) return;
       let li = seen.get(d.ip);
+      if (!li && d.via) client.trace('!', `found ${d.ip} by ${d.via === 'direct' ? 'asking its address directly' : 'broadcast'}`);
       if (!li) { li = h('li'); seen.set(d.ip, li); found.append(li); }
       li.replaceChildren(h('button', { class: 'device', type: 'button', onclick: () => { ip.value = d.ip; go(d.ip); } },
         h('strong', {}, d.name || 'DriveRack PA2'), h('span', {}, `${d.ip}${d.version ? `  ·  firmware ${d.version}` : ''}`)));
     };
-    const onDone = () => {
+    const onDone = (e) => {
       transport.removeEventListener('device', onDev); transport.removeEventListener('discoverDone', onDone);
       scanBtn.disabled = false;
-      status.textContent = seen.size ? '' : 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+      status.textContent = seen.size ? '' : nothingFound(e.detail?.addresses);
     };
     transport.addEventListener('device', onDev);
     transport.addEventListener('discoverDone', onDone);

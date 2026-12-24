@@ -14,7 +14,7 @@ class BaseTransport extends EventTarget {
       case 'lines': for (const l of m.lines) this.emit('line', l); break;
       case 'closed': this.emit('closed', m.reason); break;
       case 'device': this.emit('device', m); break;
-      case 'discoverDone': this.emit('discoverDone'); break;
+      case 'discoverDone': this.emit('discoverDone', m); break;
       case 'error': this.emit('error', m.msg); break;
       case 'ftp': this.emit('ftp', m); break;
       case 'saved': this.emit('saved', m); break;
