@@ -171,14 +171,13 @@ function shell() {
   const outs = h('div', { class: 'fl-outs chain-node' });
   for (const band of cfg.outputs) {
     const o = MODULES.outputs[band];
-    const label = cfg.monoSub && band === 'Low' ? 'Sub' : band;
     const mk = (sec, text, p) => {
-      const a = h('a', { class: 'bb-sub', href: `#/out/${band}/${sec}`, 'data-sec': sec, title: `${label} ${text}` }, h('span', { class: 'led', 'aria-hidden': 'true' }), text);
+      const a = h('a', { class: 'bb-sub', href: `#/out/${band}/${sec}`, 'data-sec': sec, title: `${band} ${text}` }, h('span', { class: 'led', 'aria-hidden': 'true' }), text);
       s.sub(p.path, (v) => a.classList.toggle('on', /^on$/i.test(v)));
       return a;
     };
     const blk = h('div', { class: `band-block band-${band.toLowerCase()}`, 'data-band': band, onclick: (e) => { if (!e.target.closest('a')) location.hash = `#/out/${band}/peq`; } },
-      h('a', { class: 'bb-name', href: `#/out/${band}/peq` }, label),
+      h('a', { class: 'bb-name', href: `#/out/${band}/peq` }, band),
       mk('peq', 'PEQ', o.peq.enable), mk('lim', 'Lim', o.lim.enable), mk('delay', 'Dly', o.delay.enable));
     outs.append(blk);
   }
