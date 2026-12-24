@@ -163,6 +163,7 @@ select { width: auto; }
 .band-block.current { border-color: var(--bb); box-shadow: inset 0 -3px 0 var(--bb); }
 .bb-name { font: 700 14px var(--cond); color: var(--bb); text-decoration: none; padding: 2px 6px 2px 8px; min-width: 38px; }
 .bb-sub { display: flex; align-items: center; gap: 4px; font: 600 12px var(--cond); color: var(--muted); text-decoration: none; padding: 2px 6px; border-radius: 3px; }
+.bb-sub .led { width: 7px; height: 7px; }
 .bb-sub.on { color: var(--text); }
 .bb-sub.on .led { background: var(--accent); box-shadow: 0 0 6px 1px var(--accent-dim); }
 .bb-sub:hover { background: var(--raise); }
@@ -419,18 +420,29 @@ select { width: auto; }
   .flow { flex-basis: 100%; }
   .flow { gap: 14px 12px; }
   .block { padding: 6px 8px; font-size: 14px; }
-  /* Bands side by side, name on top, so all three always fit one row. Stacked they read High, Mid, Low
-     from the top; side by side they always read Low, Mid, High from the left. */
+  /* Bands side by side, each with its name and PEQ / Lim / Dly on one line. Stacked they read High, Mid,
+     Low from the top; side by side they always read Low, Mid, High from the left. */
   .fl-outs { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; flex: 1 1 100%; min-width: 0; }
-  .band-block { flex-wrap: wrap; justify-content: space-between; padding: 2px 3px 3px 0; gap: 0; }
+  .band-block { justify-content: space-between; padding: 0 2px 0 0; gap: 0; border-left-width: 3px; }
   .band-block.band-low { order: 1; } .band-block.band-mid { order: 2; } .band-block.band-high { order: 3; }
-  .bb-name { flex: 1 1 100%; padding: 2px 6px; }
-  .bb-sub { padding: 2px 4px; gap: 3px; font-size: 11.5px; }
+  .bb-name { padding: 8px 4px 8px 6px; min-width: 0; }
+  .bb-sub { padding: 8px 4px; gap: 3px; }
   .rail { flex-wrap: wrap; }
   .band-name { width: auto; margin-right: 2px; }
   .mt-track { height: 34px; }
   .toggle.mute { min-height: 26px; padding: 0 7px; font-size: 12px; }
   .band-tabs button { width: 34px; height: 34px; }
+}
+@media (max-width: 450px) {
+  .bb-name { padding: 8px 2px 8px 4px; font-size: 13px; }
+  .bb-sub { padding: 8px 2px; gap: 2px; font-size: 11.5px; }
+  .bb-sub .led { width: 5px; height: 5px; }
+}
+/* Too narrow for one line: the band's name goes on top */
+@media (max-width: 374px) {
+  .band-block { flex-wrap: wrap; }
+  .bb-name { flex: 1 1 100%; padding: 2px 6px 0; }
+  .bb-sub { padding: 2px 2px 4px; }
 }
 @media (max-width: 520px) {
   .topbar { flex-wrap: wrap; gap: 8px; }
@@ -454,7 +466,6 @@ select { width: auto; }
 .override-chips .chip:hover { background: var(--grid); }
 .geq .fader.overridden .fd-knob { outline: 2px solid #f28bd2; outline-offset: 1px; }
 .geq .fader.overridden .fd-val { color: #f28bd2; }
-.bb-sub .led { width: 7px; height: 7px; }
 
 /* GEQ curve layers: each row has a coloured stripe and name in its layer colour */
 .layer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

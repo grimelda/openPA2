@@ -232,11 +232,13 @@ export function geqView(scope, cfg) {
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
-// Output PEQs can zoom their graph to the band's crossover range. One choice for High, Mid and Low.
+// The Low and High PEQ graphs can zoom to the band's crossover range, each with its own remembered
+// choice (until one is made, the choice older versions shared between bands). Mid shows everything.
 const PEQ_RANGE_KEY = 'pa2.peqrange';
-function peqRange() {
+const rangeKey = (band) => `${PEQ_RANGE_KEY}.${band}`;
+function peqRange(band) {
   let id = null;
-  try { id = localStorage.getItem(PEQ_RANGE_KEY); } catch { /* private mode */ }
+  try { id = localStorage.getItem(rangeKey(band)) ?? localStorage.getItem(PEQ_RANGE_KEY); } catch { /* private mode */ }
   return PEQ_RANGES.find((r) => r.id === id) || PEQ_RANGES[0];
 }
 function followCrossover(scope, graph, xo) {
@@ -244,13 +246,13 @@ function followCrossover(scope, graph, xo) {
   const follow = (k, p) => scope.sub(p.path, (v) => { freq[k] = /^out$/i.test(v) ? NaN : parseNumber(v, 'hz'); graph.setPass(freq.hp, freq.lp); });
   follow('hp', xo.hpFreq); follow('lp', xo.lpFreq);
 }
-function rangeToggle(graph) {
+function rangeToggle(graph, band) {
   const buttons = PEQ_RANGES.map((r) => h('button', { type: 'button', role: 'radio', title: r.title, onclick: () => {
-    try { localStorage.setItem(PEQ_RANGE_KEY, r.id); } catch { /* private mode */ }
+    try { localStorage.setItem(rangeKey(band), r.id); } catch { /* private mode */ }
     show(r);
   } }, r.label));
   const show = (r) => { graph.setMargin(r.margin); buttons.forEach((b, i) => b.setAttribute('aria-checked', String(PEQ_RANGES[i] === r))); };
-  show(peqRange());
+  show(peqRange(band));
   return h('div', { class: 'seg mini', role: 'radiogroup', 'aria-label': 'Graph range around the crossover points' }, buttons);
 }
 
@@ -274,7 +276,7 @@ function peqEditor(scope, bands, enabledPath, xo = null) {
     bandScope.sub(b.type.path, (v) => showQ(v));
     if (!slopeOrQ.firstChild) showQ('Bell');
     detail.style.setProperty('--band', bandColor(i));
-    detail.replaceChildren(typeSel, fader(bandScope, b.freq), fader(bandScope, b.gain), slopeOrQ);
+    detail.replaceChildren(typeSel, fader(bandScope, b.freq), slopeOrQ, fader(bandScope, b.gain));
   }
   scope.add(() => bandScope?.dispose());
   pick(0);
@@ -304,7 +306,7 @@ export function outputView(scope, band, section, cfg) {
     scope.sub(o.delay.amount.path, (v) => { const ms = parseNumber(v, 'ms'); dist.textContent = Number.isFinite(ms) ? `≈ ${(ms * 0.343).toFixed(2)} m / ${(ms * 1.125).toFixed(2)} ft of path length at 20 °C` : ''; });
   } else {
     const editor = peqEditor(scope, o.peq.bands, o.peq.enable.path, MODULES.xover.band(cfg.xoBand(band)));
-    range = rangeToggle(editor[0]);
+    if (band !== 'Mid') range = rangeToggle(editor[0], band);
     body = [...editor,
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => scope.client.set(o.peq.flatten.path, 'Flat') }, 'Flatten'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => scope.client.set(o.peq.flatten.path, 'Restore') }, 'Restore'))];
@@ -699,7 +701,6 @@ export function xoverView(scope, cfg) {
   const safe = xoverSafety(scope, cfg);
   const order = ['Low', 'Mid', 'High'].filter((b) => cfg.outputs.includes(b));
   const bands = order.map((name) => ({ name, x: MODULES.xover.band(cfg.xoBand(name)) }));
-  const label = (b) => (cfg.monoSub && b === 'Low' ? 'Low (mono sub)' : b);
   let links = {};
   try { links = JSON.parse(localStorage.getItem(LINKS_KEY(client)) || '{}'); } catch { /* defaults */ }
   const pairKey = (i) => `${bands[i].name}-${bands[i + 1].name}`;
@@ -747,7 +748,7 @@ export function xoverView(scope, cfg) {
   const chips = bands.map((b, i) => {
     const sum = h('span', { class: 'chip-sum' });
     const chip = h('button', { type: 'button', role: 'tab', class: `xo-chip band-${b.name.toLowerCase()}`, onclick: () => select(i) },
-      h('span', { class: 'chip-name' }, label(b.name)), sum);
+      h('span', { class: 'chip-name' }, b.name), sum);
     chip.sum = sum;
     return chip;
   });
