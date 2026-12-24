@@ -127,16 +127,16 @@ export class SimDevice {
       }
       case 'ls': {
         if (path === '\\\\Preset\\Crossover\\AT') {
-          return [`ls ${quote(rawPath)}`, `NumBands ${this.values.get(CROSSOVER_AT.numBands)}`, `MonoSub ${this.values.get(CROSSOVER_AT.monoSub)}`, 'endls'];
+          return [`ls ${quote(rawPath)}`, `\tNumBands : ${this.values.get(CROSSOVER_AT.numBands)}`, `\tMonoSub : ${this.values.get(CROSSOVER_AT.monoSub)}`, 'endls'];
         }
         if (path === '\\\\Preset') {
           // Child processing objects only; this simulated unit is set up with a stereo GEQ.
           const kids = new Set([...this.values.keys()].filter((k) => k.startsWith('\\\\Preset\\')).map((k) => k.split('\\')[3])
             .filter((k) => !/^(Left|Right)GEQ$/.test(k)));
-          return [`ls ${quote(rawPath)}`, ...[...kids].map((k) => `${k} PO`), 'endls'];
+          return [`ls ${quote(rawPath)}`, ...[...kids].map((k) => `\t${k} : `), 'endls'];
         }
         const prefix = path + '\\';
-        const rows = [...this.values.entries()].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => `${k.slice(prefix.length)} ${quote(v)}`);
+        const rows = [...this.values.entries()].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => `\t${k.slice(prefix.length)} : ${v}`);
         return [`ls ${quote(rawPath)}`, ...rows, 'endls'];
       }
       default:
