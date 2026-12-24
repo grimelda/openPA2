@@ -15,7 +15,6 @@ class BaseTransport extends EventTarget {
       case 'closed': this.emit('closed', m.reason); break;
       case 'device': this.emit('device', m); break;
       case 'discoverDone': this.emit('discoverDone', m); break;
-      case 'network': this.emit('network'); break;
       case 'error': this.emit('error', m.msg); break;
       default: break;
     }
@@ -71,7 +70,7 @@ export class AndroidTransport extends BaseTransport {
   open(host, port) { this.post({ t: 'connect', host, port }); }
   send(line) { this.post({ t: 'send', line }); }
   close() { this.post({ t: 'close' }); }
-  discover(lastHost) { this.post({ t: 'discover', host: lastHost }); }
+  discover() { this.post({ t: 'discover' }); }
 }
 
 export class DemoTransport extends BaseTransport {
