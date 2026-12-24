@@ -188,8 +188,8 @@ export function xoverSafety(scope, cfg) {
       h('summary', {}, 'Protection limits and revert'),
       h('p', { class: 'hint' }, 'Limits are stored on this device, per PA2. They stop drags and ask before typed values go past them. Set them to suit your drivers.'),
       h('div', { class: 'controls' },
-        num('High band high-pass floor', 'highHpMin', 'Hz', 200, 5000),
         num('Mid band high-pass floor', 'midHpMin', 'Hz', 20, 1000),
+        num('High band high-pass floor', 'highHpMin', 'Hz', 200, 5000),
         num('Band gain ceiling', 'gainMax', 'dB', -20, 20)),
       h('div', { class: 'row' }, revert));
   }

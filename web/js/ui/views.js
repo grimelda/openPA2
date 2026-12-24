@@ -861,11 +861,12 @@ export function metersRail(scope, cfg) {
   const ins = MODULES.meters.inputs.map((p) => meterBar(scope, p));
   const outs = [];
   const outLabels = { High: 'Hi', Mid: 'Mid', Low: 'Lo' };
-  ['High', 'Mid', 'Low'].forEach((b, bi) => {
+  // Side by side, so Low to High from left to right. The unit's meter channels count from High (1, 2).
+  ['Low', 'Mid', 'High'].forEach((b) => {
     if (!cfg.outputs.includes(b)) return;
     const o = MODULES.outputs[b];
     [0, 1].forEach((lr) => {
-      const p = MODULES.meters.outputs[bi * 2 + lr];
+      const p = MODULES.meters.outputs[BANDS.indexOf(b) * 2 + lr];
       const m = meterBar(scope, p, `${outLabels[b]} ${lr ? 'R' : 'L'}`);
       const mute = toggle(scope, lr ? o.muteR : o.muteL, { label: 'M', cls: 'mute' });
       mute.title = `Mute ${b} ${lr ? 'right' : 'left'}`;
