@@ -71,6 +71,8 @@ final class NativeBridge {
             else if ("send".equals(t)) send(m.optString("line"));
             else if ("close".equals(t)) close("closed by app");
             else if ("discover".equals(t)) discover();
+            else if ("ftp".equals(t)) ftp(m);
+            else if ("saveFile".equals(t)) saveFile(m.optString("name"), m.optString("text"), m.optBoolean("share", false));
         } catch (JSONException ignored) {
         }
     }
@@ -177,6 +179,137 @@ final class NativeBridge {
         if (s != null) try { s.close(); } catch (IOException ignored) { }
         writer.shutdownNow();
         worker.shutdownNow();
+    }
+
+    // ---------------- FTP (preset files) ----------------
+    // The official app moves preset files with FTP (port 21). Minimal passive-mode client: LIST or RETR one
+    // path, binary. Replies {t:"ftp", id, ok, data (base64), log (control-channel transcript), error}.
+    private void ftp(final JSONObject m) {
+        worker.execute(new Runnable() {
+            public void run() {
+                StringBuilder log = new StringBuilder();
+                JSONObject r = new JSONObject();
+                Socket c = new Socket();
+                try {
+                    r.put("t", "ftp");
+                    r.put("id", m.optString("id"));
+                    Network wifi = wifiNetwork();
+                    if (wifi != null) wifi.bindSocket(c);
+                    String host = m.optString("host");
+                    c.connect(new InetSocketAddress(host, m.optInt("port", 21)), 6000);
+                    c.setSoTimeout(8000);
+                    BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.ISO_8859_1));
+                    OutputStream o = c.getOutputStream();
+                    ftpReply(in, log);
+                    ftpCmd(o, in, log, "USER " + m.optString("user"));
+                    ftpCmd(o, in, log, "PASS " + m.optString("pass"));
+                    ftpCmd(o, in, log, "TYPE I");
+                    String pasv = ftpCmd(o, in, log, "PASV");
+                    Matcher pm = Pattern.compile("(\\d+),(\\d+),(\\d+),(\\d+),(\\d+),(\\d+)").matcher(pasv);
+                    if (!pm.find()) throw new IOException("no PASV address in: " + pasv);
+                    int dport = Integer.parseInt(pm.group(5)) * 256 + Integer.parseInt(pm.group(6));
+                    Socket d = new Socket();
+                    if (wifi != null) wifi.bindSocket(d);
+                    d.connect(new InetSocketAddress(host, dport), 6000); // the unit's own address, whatever PASV says
+                    d.setSoTimeout(8000);
+                    String op = m.optString("op");
+                    String path = m.optString("path");
+                    String reply = ftpCmd(o, in, log, ("list".equals(op) ? "LIST " : "RETR ") + path);
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    if (reply.startsWith("1")) {
+                        java.io.InputStream di = d.getInputStream();
+                        byte[] b = new byte[8192];
+                        int n;
+                        while ((n = di.read(b)) > 0) { buf.write(b, 0, n); if (buf.size() > 4 * 1024 * 1024) break; }
+                        d.close();
+                        String done = ftpReply(in, log);
+                        r.put("ok", done.startsWith("2"));
+                    } else {
+                        d.close();
+                        r.put("ok", false);
+                    }
+                    r.put("data", android.util.Base64.encodeToString(buf.toByteArray(), android.util.Base64.NO_WRAP));
+                    r.put("size", buf.size());
+                    try { ftpCmd(o, in, log, "QUIT"); } catch (IOException ignored) { }
+                } catch (Exception e) {
+                    try { r.put("ok", false); r.put("error", String.valueOf(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())); } catch (JSONException ignored) { }
+                } finally {
+                    try { c.close(); } catch (IOException ignored) { }
+                    try { r.put("log", log.toString()); } catch (JSONException ignored) { }
+                    emit(r);
+                }
+            }
+        });
+    }
+
+    private static String ftpCmd(OutputStream o, BufferedReader in, StringBuilder log, String cmd) throws IOException {
+        log.append("> ").append(cmd.startsWith("PASS ") ? "PASS ***" : cmd).append('\n');
+        o.write((cmd + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        o.flush();
+        return ftpReply(in, log);
+    }
+
+    /** One FTP reply, multi-line ("123-" … "123 ") included; returns its last line. */
+    private static String ftpReply(BufferedReader in, StringBuilder log) throws IOException {
+        String line = in.readLine();
+        if (line == null) throw new IOException("FTP connection closed");
+        log.append("< ").append(line).append('\n');
+        if (line.length() >= 4 && line.charAt(3) == '-') {
+            String code = line.substring(0, 3);
+            while ((line = in.readLine()) != null) {
+                log.append("< ").append(line).append('\n');
+                if (line.startsWith(code + " ")) break;
+            }
+            if (line == null) throw new IOException("FTP connection closed");
+        }
+        return line;
+    }
+
+    // ---------------- save / share a text report ----------------
+    // Writes to Downloads (Android 10+, no permission needed) and optionally opens the share sheet for it.
+    private void saveFile(final String name, final String text, final boolean share) {
+        worker.execute(new Runnable() {
+            public void run() {
+                JSONObject r = new JSONObject();
+                try {
+                    r.put("t", "saved");
+                    r.put("name", name);
+                    android.net.Uri uri = null;
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        android.content.ContentValues v = new android.content.ContentValues();
+                        v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                        v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                        v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                        uri = activity.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                        if (uri != null) {
+                            OutputStream os = activity.getContentResolver().openOutputStream(uri);
+                            os.write(text.getBytes(StandardCharsets.UTF_8));
+                            os.close();
+                        }
+                    }
+                    r.put("ok", uri != null);
+                    r.put("where", uri != null ? "Downloads/" + name : "");
+                    final android.net.Uri shareUri = uri;
+                    if (share) activity.runOnUiThread(new Runnable() {
+                        public void run() {
+                            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_SEND);
+                            i.setType("text/plain");
+                            i.putExtra(android.content.Intent.EXTRA_SUBJECT, name);
+                            if (shareUri != null) {
+                                i.putExtra(android.content.Intent.EXTRA_STREAM, shareUri);
+                                i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            } else {
+                                i.putExtra(android.content.Intent.EXTRA_TEXT, text.length() > 400000 ? text.substring(0, 400000) : text);
+                            }
+                            try { activity.startActivity(android.content.Intent.createChooser(i, name)); } catch (Exception ignored) { }
+                        }
+                    });
+                } catch (Exception e) {
+                    try { r.put("ok", false); r.put("error", String.valueOf(e.getMessage())); } catch (JSONException ignored) { }
+                }
+                emit(r);
+            }
+        });
     }
 
     // ---------------- discovery ----------------
