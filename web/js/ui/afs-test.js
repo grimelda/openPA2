@@ -7,6 +7,7 @@
 import { MODULES, DEVICE } from '../catalog.js';
 import { cmd, parseLine } from '../codec.js';
 import { h, toast } from './widgets.js';
+import { parsePreset, buildPreset, presetNotches, withNotches } from '../preset-file.js';
 
 const A = MODULES.afs;
 const P = MODULES.presets;
@@ -22,7 +23,7 @@ export function afsTestView(scope) {
   const report = [];
   const out = h('pre', { class: 'log afs-test-out' });
   const say = (s) => { report.push(s); out.append(`${s}\n`); out.scrollTop = out.scrollHeight; };
-  let busy = false; let backupSlot = 0; let snapA = null;
+  let busy = false; let backupSlot = 0; let snapA = null; let overwriteOk = 0;
 
   // ---- reading the unit's own answers (not our local copy of a value) ----
   function waitLine(pred, ms) {
@@ -80,7 +81,13 @@ export function afsTestView(scope) {
     say(`== Back up: store the current preset in slot ${slotIn.value}`);
     const n = parseInt(slotIn.value, 10);
     if (!(n >= 1 && n <= P.count)) { say('  slot must be 1–75'); return false; }
-    say(`  slot ${n} was "${await ask(P.name(n))}"`);
+    const was = await ask(P.name(n));
+    say(`  slot ${n} was "${was}"`);
+    if (!/^\s*$|^AFS test$|^\(empty\)$|^empty|^preset\s*\d+$|^user\s*\d+$/i.test(was) && overwriteOk !== n) {
+      overwriteOk = n;
+      say(`  ✗ slot ${n} holds “${was}”; not overwriting it. Pick an empty slot, or tap Back up again to overwrite it anyway.`);
+      return false;
+    }
     client.trigger(P.name(n), 'AFS test');
     client.trigger(P.store, String(n));
     await sleep(1200);
@@ -126,46 +133,6 @@ export function afsTestView(scope) {
     }
   }
 
-  async function depth() {
-    say('== Depth: change a notch AFS placed');
-    const b = snapA || await bands();
-    const x = b.find(used);
-    if (!x) { say('  no notch in use; skipped'); return; }
-    const f = A.filters[x.n - 1];
-    say(`  Band_${x.n} at ${x.freq}, depth ${x.gain}`);
-    for (const v of ['-3.0dB', '-12.0dB', '-9.0']) {
-      await write(f.gain.path, v);
-      await sleep(800);
-      say(`  read back: ${await ask(f.gain.path)} (freq ${await ask(f.freq.path)})`);
-    }
-    await write(f.gain.path, x.gain);
-    say(`  restored → ${await ask(f.gain.path)}`);
-  }
-
-  async function likeUnit() {
-    say('== New notch written the way the unit reports one');
-    const b = snapA || await bands();
-    const x = b.find((y) => !used(y));
-    if (!x) { say('  no free band; skipped'); return; }
-    const f = A.filters[x.n - 1];
-    for (const mode of ['as is', 'Fixed']) {
-      if (mode === 'Fixed') { say('  again with AFS On, Fixed mode, 12 fixed:'); client.raw(cmd.set(A.enable.path, 'On')); client.raw(cmd.set(A.fixed.path, '12')); client.raw(cmd.set(A.mode.path, 'Fixed')); await sleep(600); }
-      client.raw(cmd.set(f.gain.path, '-6.0dB'));
-      client.raw(cmd.set(f.freq.path, '250Hz'));
-      client.raw(cmd.set(f.q.path, '12.5'));
-      await sleep(1500);
-      const g = await ask(f.gain.path);
-      say(`  Band_${x.n} → ${await ask(f.freq.path)} ${g} Q ${await ask(f.q.path)}  ${/dB/.test(g) ? '✓ KEPT' : '✗ not kept'}`);
-      if (/dB/.test(g)) break;
-    }
-    if (snapA) {
-      // put mode/fixed back as they were
-      const s = report.find((l) => l.startsWith('AFS '));
-      const m = s && s.match(/^AFS (\S+) · mode (\S+) · fixed (\d+)/);
-      if (m) { client.raw(cmd.set(A.fixed.path, m[3])); client.raw(cmd.set(A.mode.path, m[2])); client.raw(cmd.set(A.enable.path, m[1])); say(`  AFS back to ${m[1]}, ${m[2]}, ${m[3]} fixed`); }
-    }
-  }
-
   async function recall() {
     say('== Clear all, then recall the backup');
     if (!backupSlot) { say('  needs the backup step first; skipped (nothing cleared)'); return; }
@@ -183,7 +150,86 @@ export function afsTestView(scope) {
     say(`  ${back.filter(used).length} in use after recall (${before} before) ${back.filter(used).length && back.filter(used).length >= before ? '✓ notches come back with the preset' : '✗ notches did not come back'}`);
   }
 
-  const steps = [['Snapshot', snapshot], ['Back up', backup], ['Preset files', files], ['Depth', depth], ['Write like the unit', likeUnit], ['Clear + recall', recall]];
+
+  // Learned on the unit (2026-12-24): any Gain write empties the band (the unit answers "-"), even on a
+  // notch AFS placed, so the old depth test is gone. Each band also has a FilterStatus SV
+  // (Fixed / Cleared / …); this tries marking a band in use before giving it a depth.
+  async function statusWrite() {
+    say('== Direct write with FilterStatus');
+    const b = snapA || await bands();
+    const x = b.find((y) => !used(y));
+    if (!x) { say('  no free band; skipped'); return; }
+    const base = `\\\\Preset\\Afs\\SV\\Band_${x.n}_`;
+    for (const order of [['FilterStatus:Fixed', 'Frequency:250Hz', 'Q:12.5', 'Gain:-6.0dB'], ['Frequency:250Hz', 'Q:12.5', 'Gain:-6.0dB', 'FilterStatus:Fixed']]) {
+      say(`  order: ${order.join(', ')}`);
+      for (const kv of order) { const [k, v] = kv.split(':'); await write(base + k, v); }
+      await sleep(800);
+      const g = await ask(`${base}Gain`);
+      say(`  Band_${x.n} → ${await ask(`${base}Frequency`)} ${g} Q ${await ask(`${base}Q`)} status ${await ask(`${base}FilterStatus`)}  ${/dB/.test(g) ? '✓ KEPT' : '✗ not kept'}`);
+      if (/dB/.test(g)) break;
+    }
+  }
+
+  // ---- notches through the preset file ----
+  let original = null; // the backup slot's file as downloaded, to put back
+  const TEST_HZ = [100, 200, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2500, 4000];
+  const TEST_DB = [-3, -4.5, -6, -7.5, -9, -10.5, -12, -15, -18, -2, -6, -6];
+  const fileOf = (n) => `/presets/Preset_${n}.preset`;
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+  async function slotReady() {
+    const n = parseInt(slotIn.value, 10);
+    if (!(n >= 1 && n <= P.count)) { say('  slot must be 1–75'); return 0; }
+    const name = await ask(P.name(n));
+    if (name !== 'AFS test') { say(`  slot ${n} is “${name}”, not “AFS test”: run Back up into it first (so it holds a copy of your preset)`); return 0; }
+    return n;
+  }
+  async function presetNotchTest() {
+    say('== 12 notches through the preset file');
+    if (!canFtp) { say('  needs the Android app; skipped.'); return; }
+    const n = await slotReady(); if (!n) return;
+    const r = await ftpGet('get', fileOf(n));
+    if (!r.ok) return;
+    const bytes = bytesOf(r.data);
+    original = { n, bytes };
+    const p = parsePreset(bytes);
+    const have = presetNotches(p);
+    say(`  file for slot ${n} (“${p.name}”): ${p.recs.length} records, ${have.length} notches: ${have.map((x) => `${x.n}:${Math.round(x.freq)}Hz ${x.gain}dB`).join(', ')}`);
+    const used = new Set(have.map((x) => x.n));
+    const fill = [];
+    for (let k = 1, j = 0; k <= 12; k++) if (!used.has(k)) { fill.push({ n: k, freq: TEST_HZ[j], gain: TEST_DB[j], q: 10, status: 1 }); j++; }
+    const all = [...have, ...fill];
+    const out = buildPreset(withNotches(p, all, { fixed: 12 }));
+    say(`  writing ${all.length} notches (new: ${fill.map((x) => `${x.n}:${x.freq}Hz ${x.gain}dB`).join(', ')}), 12 fixed`);
+    const up = await t.ftp({ host: client.host, user: FTP.user, pass: FTP.pass, op: 'put', path: fileOf(n), data: b64(out) });
+    say(`  ftp put ${fileOf(n)}: ${up.ok ? `ok, ${up.size} bytes` : `failed${up.error ? ` (${up.error})` : ''}`}`);
+    if (up.log) say(up.log.trim().split('\n').map((l) => `    ${l}`).join('\n'));
+    if (!up.ok) return;
+    const check = await t.ftp({ host: client.host, user: FTP.user, pass: FTP.pass, op: 'get', path: fileOf(n) });
+    say(`  read back: ${check.ok && check.data === b64(out) ? 'same bytes ✓' : 'DIFFERENT'}`);
+    client.trigger(P.recall, String(n));
+    await sleep(3000);
+    say(`  recalled slot ${n}: current preset ${await ask(DEVICE.currentPreset)}`);
+    const got = await bands();
+    for (const x of got) {
+      const want = all.find((y) => y.n === x.n);
+      say(`  Band_${x.n}: ${x.freq} ${x.gain} Q ${x.q} status ${await ask(`\\\\Preset\\Afs\\SV\\Band_${x.n}_FilterStatus`)}${want ? `   (wrote ${Math.round(want.freq)}Hz ${want.gain}dB Q ${want.q})` : ''}`);
+    }
+    say(`  NumFilters ${await ask('\\\\Preset\\Afs\\SV\\NumFilters')} · fixed ${await ask(A.fixed.path)}`);
+    const n12 = got.filter(used2).length;
+    say(n12 >= all.length ? `  ✓ all ${n12} notches loaded from the file` : `  ✗ ${n12} of ${all.length} in use after recall. If it shows the old 2, the unit may cache presets: power-cycle it, recall slot ${n} and run Snapshot.`);
+    say('  Restore slot puts the original file back.');
+  }
+  const used2 = (x) => /dB/.test(x.gain) && x.gain.trim() !== '-';
+  async function restore() {
+    say('== Restore the backup slot file');
+    if (!original) { say('  nothing to restore in this session'); return; }
+    const up = await t.ftp({ host: client.host, user: FTP.user, pass: FTP.pass, op: 'put', path: fileOf(original.n), data: b64(original.bytes) });
+    say(`  ftp put ${fileOf(original.n)}: ${up.ok ? 'ok' : `failed${up.error ? ` (${up.error})` : ''}`}`);
+    if (up.ok) { client.trigger(P.recall, String(original.n)); await sleep(2500); say(`  recalled slot ${original.n}; ${(await bands()).filter(used2).length} notches in use`); }
+  }
+
+  const steps = [['Snapshot', snapshot], ['Direct write', statusWrite], ['12-notch preset', presetNotchTest]];
+  const extra = [['Back up', backup], ['Restore slot', restore], ['Preset files', files], ['Clear + recall', recall]];
   async function run(list) {
     if (busy) return;
     if (client.state !== 'ready') { toast('Connect to the PA2 first.', 'warn'); return; }
@@ -226,16 +272,16 @@ export function afsTestView(scope) {
       h('button', { class: `btn primary${armed ? ' danger' : ''}`, type: 'button', disabled: busy, onclick: () => {
         if (!armed) { armed = true; render(); setTimeout(() => { armed = false; render(); }, 4000); return; }
         armed = false; run(steps);
-      } }, armed ? `Tap again: overwrites slot ${slotIn.value} and clears AFS` : 'Run all tests'),
-      ...steps.map(([name, fn]) => h('button', { class: 'btn ghost small', type: 'button', disabled: busy, onclick: () => run([[name, fn]]) }, name)));
+      } }, armed ? `Tap again: rewrites slot ${slotIn.value}’s file` : 'Run all tests'),
+      ...[...steps, ...extra].map(([name, fn]) => h('button', { class: 'btn ghost small', type: 'button', disabled: busy, onclick: () => run([[name, fn]]) }, name)));
   }
   render();
 
   return h('section', { class: 'editor afs-test' },
     h('header', { class: 'ed-head' }, h('h2', {}, 'AFS notch tests'), h('div', { class: 'ed-tools' }, h('a', { class: 'btn ghost small', href: '#/afs' }, 'Back to AFS'))),
-    h('p', {}, 'Finds out whether AFS notches can be placed without feedback. Run all does, in order: read the AFS state; store the current preset in the backup slot (so nothing is lost); download preset files from the unit (as the official app does); try new depths on a caught notch, then restore it; write a new notch the way the unit reports one; Clear all AFS filters and recall the backup to see if the notches come back.'),
+    h('p', {}, 'Round 2. Run all: read the AFS state; try writing a notch with its FilterStatus set; then download the backup slot’s preset file, add notches to all free bands at different depths, upload it, recall the slot and read back what the unit loaded. Restore slot puts the original file back. The backup slot must hold “AFS test” (use Back up first if it doesn’t).'),
     h('div', { class: 'row' }, h('label', { class: 'afs-num' }, 'Backup slot', slotIn), slotName),
-    h('p', { class: 'hint' }, 'Pick a slot you don’t need: it is overwritten with the current preset, named “AFS test”. Keep the system quiet; nothing here makes sound.'),
+    h('p', { class: 'hint' }, 'Back up overwrites the slot with the current preset, named “AFS test”: pick one you don’t need. Keep the system quiet; nothing here makes sound.'),
     btns, status, out,
     h('div', { class: 'row' },
       h('button', { class: 'btn primary', type: 'button', onclick: () => save(true) }, 'Share report'),

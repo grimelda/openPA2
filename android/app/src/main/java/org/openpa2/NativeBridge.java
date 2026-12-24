@@ -214,8 +214,26 @@ final class NativeBridge {
                     d.setSoTimeout(8000);
                     String op = m.optString("op");
                     String path = m.optString("path");
-                    String reply = ftpCmd(o, in, log, ("list".equals(op) ? "LIST " : "RETR ") + path);
                     java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    if ("put".equals(op)) {
+                        // Upload: STOR, write the bytes on the data connection, close it, read 226.
+                        byte[] data = android.util.Base64.decode(m.optString("data"), android.util.Base64.DEFAULT);
+                        String rep = ftpCmd(o, in, log, "STOR " + path);
+                        if (rep.startsWith("1")) {
+                            OutputStream dout = d.getOutputStream();
+                            dout.write(data);
+                            dout.flush();
+                            d.close();
+                            r.put("ok", ftpReply(in, log).startsWith("2"));
+                        } else {
+                            d.close();
+                            r.put("ok", false);
+                        }
+                        r.put("size", data.length);
+                        try { ftpCmd(o, in, log, "QUIT"); } catch (IOException ignored) { }
+                        return;
+                    }
+                    String reply = ftpCmd(o, in, log, ("list".equals(op) ? "LIST " : "nlst".equals(op) ? "NLST " : "RETR ") + path);
                     if (reply.startsWith("1")) {
                         java.io.InputStream di = d.getInputStream();
                         byte[] b = new byte[8192];
