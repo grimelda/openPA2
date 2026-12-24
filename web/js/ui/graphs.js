@@ -264,36 +264,6 @@ export function peqGraph(scope, bands, { range = 20, onSelect, enabledPath, rta 
   return canvas;
 }
 
-/** Crossover magnitude per output band. bandsState: [{name, hpType, hpFreq, lpType, lpFreq, gain}] */
-export function crossoverGraph(scope) {
-  const canvas = h('canvas', { class: 'graph', 'aria-label': 'Crossover response' });
-  let lastBands = [];
-  const feed = scope ? rtaFeed(scope, () => canvas.update?.(lastBands)) : null;
-  canvas.update = (bands) => {
-    lastBands = bands;
-    if (!canvas.isConnected) return;
-    const { ctx, w, h: hh } = setupCanvas(canvas);
-    drawRta(ctx, w, hh, feed);
-    const top = 6; const bottom = -42;
-    const yOf = (db) => ((top - db) / (top - bottom)) * hh;
-    ctx.strokeStyle = css('--grid'); ctx.fillStyle = css('--muted'); ctx.font = '500 11px "Barlow Condensed", sans-serif';
-    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) { const x = Math.round(xOf(f, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 3, hh - 4); }
-    for (const d of [0, -12, -24, -36]) { const y = Math.round(yOf(d)) + 0.5; ctx.strokeStyle = d === 0 ? css('--grid-strong') : css('--grid'); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); ctx.fillText(`${d}`, 4, y - 3); }
-    bands.forEach((b, i) => {
-      if (!b) return;
-      ctx.beginPath();
-      for (let x = 0; x <= w; x += 2) {
-        const f = fOf(x, w);
-        const db = (Number.isFinite(b.gain) ? b.gain : 0) + filt(b.hpType, b.hpFreq, f, true) + filt(b.lpType, b.lpFreq, f, false);
-        const y = yOf(Math.max(bottom - 5, Math.min(top, db)));
-        x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      }
-      ctx.strokeStyle = css(`--band-${String(b.name || '').toLowerCase()}`) || css('--curve'); ctx.lineWidth = 2.25; ctx.stroke();
-    });
-  };
-  return canvas;
-}
-
 function filt(type, fc, f, high) {
   if (!Number.isFinite(fc) || !type) return 0;
   const m = String(type).match(/(LR|BW)\s*(\d+)/);
@@ -397,7 +367,7 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
     const y0 = yOf(0, hh);
     gains.forEach((g, i) => {
       if (!Number.isFinite(g)) return;
-      const y = yOf(g, hh);
+      const y = yOf(b.gain, hh);
       ctx.fillStyle = css('--accent-dim');
       ctx.fillRect(i * cw + cw * 0.3, Math.min(y, y0), cw * 0.4, Math.max(1, Math.abs(y - y0)));
     });
@@ -625,7 +595,7 @@ export function xoverGraph(scope, opts) {
   const TOP = 12; const BOTTOM = -42;
   const yOf = (db, hh) => ((TOP - db) / (TOP - BOTTOM)) * hh;
   const dbOf = (y, hh) => TOP - (y / hh) * (TOP - BOTTOM);
-  const resp = (b, f) => (Number.isFinite(b.gain) ? b.gain : 0) + filt(b.hpType, b.hpFreq, f, true) + filt(b.lpType, b.lpFreq, f, false);
+  const resp = (b, f) => b.gain + filt(b.hpType, b.hpFreq, f, true) + filt(b.lpType, b.lpFreq, f, false);
   const colorOf = (name) => css(`--band-${name.toLowerCase()}`);
 
   function paint() {
@@ -638,18 +608,18 @@ export function xoverGraph(scope, opts) {
     const sel = opts.selected();
     handles = [];
     st.forEach((b, i) => {
+      if (!Number.isFinite(b.gain)) return; // not read from the unit yet: draw nothing rather than a made-up curve
       const col = colorOf(b.name); const on = i === sel;
       ctx.beginPath();
       for (let x = 0; x <= w; x += 2) { const y = yOf(Math.max(BOTTOM - 6, Math.min(TOP, resp(b, fOf(x, w)))), hh); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
       if (on) { ctx.lineTo(w, hh); ctx.lineTo(0, hh); ctx.closePath(); ctx.fillStyle = withAlpha(col, 0.12); ctx.fill(); }
       ctx.strokeStyle = on ? col : withAlpha(col, 0.55); ctx.lineWidth = on ? 2.5 : 1.75; ctx.stroke();
-      const g = Number.isFinite(b.gain) ? b.gain : 0;
       const hpX = Number.isFinite(b.hpFreq) ? xOf(b.hpFreq, w) : 6;
       const lpX = Number.isFinite(b.lpFreq) ? xOf(b.lpFreq, w) : w - 6;
       const atX = (x) => yOf(Math.max(BOTTOM, Math.min(TOP, resp(b, fOf(x, w)))), hh);
-      handles.push({ i, kind: 'hp', x: hpX, y: Number.isFinite(b.hpFreq) ? atX(hpX) : yOf(g, hh), out: !Number.isFinite(b.hpFreq) });
-      handles.push({ i, kind: 'lp', x: lpX, y: Number.isFinite(b.lpFreq) ? atX(lpX) : yOf(g, hh), out: !Number.isFinite(b.lpFreq) });
-      handles.push({ i, kind: 'gain', x: (hpX + lpX) / 2, y: yOf(Math.max(BOTTOM, Math.min(TOP, g)), hh) });
+      handles.push({ i, kind: 'hp', x: hpX, y: Number.isFinite(b.hpFreq) ? atX(hpX) : yOf(b.gain, hh), out: !Number.isFinite(b.hpFreq) });
+      handles.push({ i, kind: 'lp', x: lpX, y: Number.isFinite(b.lpFreq) ? atX(lpX) : yOf(b.gain, hh), out: !Number.isFinite(b.lpFreq) });
+      handles.push({ i, kind: 'gain', x: (hpX + lpX) / 2, y: yOf(Math.max(BOTTOM, Math.min(TOP, b.gain)), hh) });
     });
     // Draw unselected bands' handles small, the selected band's large with labels.
     for (const hd of [...handles].sort((a, b) => (a.i === sel) - (b.i === sel))) {
