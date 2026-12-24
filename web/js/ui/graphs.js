@@ -362,6 +362,14 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
       if (ov.full) line(ov.full, [5, 5], 0.55, 1.5, col.contour || css('--accent'));
       if (ov.wet) line(ov.wet, [], 0.9, 1.5, col.contour || css('--accent'));
     }
+    // On narrow screens the faders wrap to two rows and no longer label the columns, so the graph does.
+    if (cw < 24) {
+      ctx.font = '500 11px "Barlow Condensed", sans-serif'; ctx.fillStyle = css('--muted'); ctx.textAlign = 'center';
+      for (const [i, t] of [[1, '25'], [4, '50'], [7, '100'], [10, '200'], [14, '500'], [17, '1k'], [20, '2k'], [24, '5k'], [27, '10k'], [30, '20k']]) {
+        ctx.fillText(t, Math.min((i + 0.5) * cw, w - 10), hh - 4);
+      }
+      ctx.textAlign = 'start';
+    }
     // Hand-edited bands: ringed in the hand-edit colour.
     const marks = ov?.overrides;
     const y0 = yOf(0, hh);
@@ -377,7 +385,7 @@ export function geqDraw(scope, bands, { range = 12, overlay = null, top = () => 
     gains.forEach((g, i) => { ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 3, 0, Math.PI * 2); ctx.fillStyle = css('--curve'); ctx.fill(); });
     if (marks?.size) {
       ctx.strokeStyle = ov.colors?.manual || css('--text'); ctx.lineWidth = 2;
-      for (const i of marks.keys()) { const g = gains[i]; ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), 6.5, 0, Math.PI * 2); ctx.stroke(); }
+      for (const i of marks.keys()) { const g = gains[i]; ctx.beginPath(); ctx.arc((i + 0.5) * cw, yOf(Number.isFinite(g) ? g : 0, hh), Math.min(6.5, cw * 0.45), 0, Math.PI * 2); ctx.stroke(); }
     }
     if (stroke.length > 1) {
       ctx.beginPath(); stroke.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));

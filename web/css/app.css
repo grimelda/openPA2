@@ -222,18 +222,26 @@ select { width: auto; }
 
 .geq-block { display: flex; flex-direction: column; gap: 12px; }
 .geq {
-  display: grid; grid-template-columns: repeat(31, minmax(32px, 1fr)); gap: 0; overflow-x: auto; padding: 6px 0 4px;
-  background: repeating-linear-gradient(to bottom, transparent 0 calc(25% - 1px), var(--grid) calc(25% - 1px) 25%);
+  display: grid; grid-template-columns: repeat(31, minmax(0, 1fr)); gap: 0; padding: 6px 0 4px;
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
 }
-.geq .fader.v .fd-val { font-size: 13px; }
+.geq .fader.v { grid-template-columns: minmax(0, 1fr); }
+.geq .fader.v:not(.armed) { touch-action: pan-y; } /* a swipe over the faders scrolls the page until one is tapped */
+.geq .fader.v .fd-val { font-size: 13px; min-width: 0; padding: 0; }
+.geq .fader.v .fd-label { white-space: nowrap; }
+/* Tracks fill their column, so the lines at 0 and ±6 dB join up across the bank */
+.geq .fader.v .fd-track {
+  width: 100%;
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(25% - 1px), var(--grid) calc(25% - 1px) 25%);
+}
+.geq .fader.v .fd-track::before, .geq .fader.v .fd-fill { left: calc(50% - 2px); }
+.geq .fader.v .fd-knob { left: calc(50% - 10px); margin-left: 0; }
 .geq .fader.v:nth-child(odd) .fd-label { color: var(--text); }
 
-/* Graphic EQ: drawing surface stacked on the faders, in one scroll area */
-.geq-scroll { overflow-x: auto; display: flex; flex-direction: column; gap: 0; }
-.geq-scroll > * { min-width: calc(31 * 32px); }
+/* Graphic EQ: drawing surface stacked on the faders. Everything fits the width; nothing scrolls sideways. */
+.geq-stack { display: flex; flex-direction: column; gap: 0; }
 .graph.geq-draw { height: 190px; border-radius: var(--r-m) var(--r-m) 0 0; cursor: crosshair; }
-.geq-scroll .geq { overflow: visible; border-top: 0; }
+.geq-stack .geq { border-top: 0; }
 
 /* Compact horizontal fader: one line, value on the right */
 .fader.h.compact { grid-template-columns: 1fr auto; grid-template-areas: 'track val'; gap: 0 10px; align-items: center; }
@@ -401,8 +409,11 @@ select { width: auto; }
   .rail { margin-left: 0; width: 100%; justify-content: space-between; }
   .tools a { padding: 8px 7px; }
   .detail { padding: 14px 14px 40px; }
-  .geq { grid-template-columns: repeat(31, 40px); }
-  .geq-scroll > * { min-width: calc(31 * 40px); }
+  /* Phones: two rows of faders (20–630 Hz, 800 Hz–20 kHz), wide enough to hit with a finger */
+  .geq { grid-template-columns: repeat(16, minmax(0, 1fr)); row-gap: 10px; margin-inline: -8px; }
+  .geq .fader.v .fd-track { height: 150px; }
+  .geq .fader.v .fd-val, .geq .fader.v .fd-label { font-size: 12px; }
+  .geq .fader.armed { outline-offset: 0; }
   .master { grid-template-columns: 1fr; }
   /* Phones: graph and band selector stay pinned under the top bar while the panel scrolls */
   .xo-sticky { position: sticky; top: var(--topbar-h, 0px); padding: 6px 0; margin: 0 -14px; padding-inline: 14px; box-shadow: 0 8px 12px -10px rgba(0,0,0,.6); }
