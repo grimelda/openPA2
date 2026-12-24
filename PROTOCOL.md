@@ -150,7 +150,8 @@ Node bridge (WebSocket at `/ws`) or the Android shell (`window.PA2Native.post(js
 | `{t:"connect", host, port}` | `{t:"open"}` |
 | `{t:"send", line}` | `{t:"line", line}` or `{t:"lines", lines:[…]}` |
 | `{t:"close"}` | `{t:"closed", reason}` |
-| `{t:"discover"}` | `{t:"device", ip, model?, name?, version?}` … `{t:"discoverDone"}` |
+| `{t:"discover", host?}` | `{t:"device", ip, model?, name?, version?}` … `{t:"discoverDone"}`. Android also takes the last used `host` and adds `addresses` (`["192.168.1.23/24"]`), `vpn` and `error?` to `discoverDone` |
+| (Android only) | `{t:"network"}` when Wi-Fi becomes available |
 
 ## Security notes
 

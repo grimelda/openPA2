@@ -25,6 +25,18 @@ const cfg = {
 let viewScope = null; let shellScope = null;
 
 // ---------- connection screen ----------
+let onNetwork = null;
+transport.addEventListener('network', () => onNetwork?.());
+
+// Why a search came up empty. The Android app reports which networks it searched; the laptop bridge doesn't.
+function nothingFound(d) {
+  if (!d?.addresses) return 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+  const vpn = d.vpn ? ' A VPN is on; turn it off if this keeps failing.' : '';
+  if (!d.addresses.length) return `This phone isn’t on Wi-Fi. Join the PA2’s network and stay connected if Android warns that it has no internet.${vpn}`;
+  const own = d.addresses.map((a) => a.split('/')[0]).join(' and ');
+  return `No PA2 answered. This phone is ${own}. Compare that with the PA2’s address under Utility → System Info: if they start differently, they’re on different networks. If they match, type the PA2’s address below.${vpn}${d.error ? ` (${d.error})` : ''}`;
+}
+
 function connectScreen(message) {
   const found = h('ul', { class: 'found', 'aria-live': 'polite' });
   const last = store.get('last', {});
@@ -56,6 +68,7 @@ function connectScreen(message) {
     client.connect(host, pw.value || 'administrator');
   }
 
+  let again = false;
   function scan() {
     found.replaceChildren();
     status.textContent = 'Searching…';
@@ -69,14 +82,17 @@ function connectScreen(message) {
       li.replaceChildren(h('button', { class: 'device', type: 'button', onclick: () => { ip.value = d.ip; go(d.ip); } },
         h('strong', {}, d.name || 'DriveRack PA2'), h('span', {}, `${d.ip}${d.version ? `  ·  firmware ${d.version}` : ''}`)));
     };
-    const onDone = () => {
+    const onDone = (e) => {
       transport.removeEventListener('device', onDev); transport.removeEventListener('discoverDone', onDone);
       scanBtn.disabled = false;
-      status.textContent = seen.size ? '' : 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+      const retry = again && !e.detail?.addresses?.length; // Wi-Fi only came up during this search
+      again = false;
+      if (retry) { scan(); return; }
+      status.textContent = seen.size ? '' : nothingFound(e.detail);
     };
     transport.addEventListener('device', onDev);
     transport.addEventListener('discoverDone', onDone);
-    transport.discover();
+    transport.discover(store.get('last', {}).host);
   }
 
   const form = h('form', { class: 'connect', onsubmit: (e) => { e.preventDefault(); go(ip.value.trim()); } },
@@ -90,6 +106,8 @@ function connectScreen(message) {
     status, usbNote, bridgeNote,
     transport.kind !== 'demo' ? h('p', { class: 'hint' }, 'No PA2 nearby? ', h('a', { href: '?demo' }, 'Open the demo'), ' to try the interface with a simulated unit.') : null);
   $('#app').replaceChildren(form);
+  // Android: Wi-Fi came up (or changed) while this screen is open, so look again.
+  onNetwork = () => { if (form.isConnected && !found.children.length && client.state === 'idle') { if (scanBtn.disabled) again = true; else scan(); } };
   if (transport.kind === 'demo') { ip.value = 'demo'; }
   else if (transport.kind === 'android' || transport.ws?.readyState === 1) scan();
   else transport.addEventListener?.('bridge', (e) => { if (e.detail && !found.children.length && $('.connect')) scan(); }, { once: true });

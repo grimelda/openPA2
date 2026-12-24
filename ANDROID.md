@@ -6,7 +6,10 @@ A thin WebView shell around the same `web/` app the browser uses, plus a native 
 - `NativeBridge.java` exposes `window.PA2Native.post(json)`: TCP to the PA2, UDP discovery, keep-screen-on. Messages match the Node bridge (PROTOCOL.md, *Bridge messages*).
 
 Requirements: Android 7.0 (API 24) or newer, on the same Wi-Fi network as the PA2.
-Permissions: network access, Wi-Fi state, and a multicast lock (Android drops broadcast replies without it).
+The Wi-Fi network needs no internet: the app asks Android to keep Wi-Fi up while it is open. If Android itself asks
+whether to stay connected to a network without internet, say yes.
+Discovery broadcasts first; if nothing answers it asks each address in the subnet over UDP (`Discovery.java`).
+Permissions: network access, network and Wi-Fi state, and a multicast lock (Android drops broadcast replies without it).
 
 ## Build with Gradle (Android Studio or CI)
 
