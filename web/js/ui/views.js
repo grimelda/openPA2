@@ -3,6 +3,7 @@ import { MODULES, BANDS, GEQ_BANDS, DEVICE, isPresetModified } from '../catalog.
 import { parseNumber, formatForDevice, formatDisplay } from '../codec.js';
 import { h, fader, toggle, choice, actionButton, meterBar, toast, Scope } from './widgets.js';
 import { peqGraph, xoverGraph, rtaGraph, geqDraw, afsGraph, bandColor } from './graphs.js';
+import { PEQ_RANGES } from '../peq-range.js';
 import { xoverSafety } from '../safety.js';
 import { isUsed, isFixedSlot, octavesOfQ, pickCaught, fixedCountToKeep } from '../afs-plan.js';
 import { startTone, setTone, stopTone, toneRunning } from '../test-tone.js';
@@ -231,7 +232,29 @@ export function geqView(scope, cfg) {
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
-function peqEditor(scope, bands, enabledPath) {
+// Output PEQs can zoom their graph to the band's crossover range. One choice for High, Mid and Low.
+const PEQ_RANGE_KEY = 'pa2.peqrange';
+function peqRange() {
+  let id = null;
+  try { id = localStorage.getItem(PEQ_RANGE_KEY); } catch { /* private mode */ }
+  return PEQ_RANGES.find((r) => r.id === id) || PEQ_RANGES[0];
+}
+function followCrossover(scope, graph, xo) {
+  const freq = { hp: NaN, lp: NaN };
+  const follow = (k, p) => scope.sub(p.path, (v) => { freq[k] = /^out$/i.test(v) ? NaN : parseNumber(v, 'hz'); graph.setPass(freq.hp, freq.lp); });
+  follow('hp', xo.hpFreq); follow('lp', xo.lpFreq);
+}
+function rangeToggle(graph) {
+  const buttons = PEQ_RANGES.map((r) => h('button', { type: 'button', role: 'radio', title: r.title, onclick: () => {
+    try { localStorage.setItem(PEQ_RANGE_KEY, r.id); } catch { /* private mode */ }
+    show(r);
+  } }, r.label));
+  const show = (r) => { graph.setMargin(r.margin); buttons.forEach((b, i) => b.setAttribute('aria-checked', String(PEQ_RANGES[i] === r))); };
+  show(peqRange());
+  return h('div', { class: 'seg mini', role: 'radiogroup', 'aria-label': 'Graph range around the crossover points' }, buttons);
+}
+
+function peqEditor(scope, bands, enabledPath, xo = null) {
   let sel = 0;
   const detail = h('div', { class: 'peq-band' });
   const tabs = bands.map((b, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(i === 0), style: { '--band': bandColor(i) }, onclick: () => pick(i) }, String(i + 1)));
@@ -255,6 +278,7 @@ function peqEditor(scope, bands, enabledPath) {
   }
   scope.add(() => bandScope?.dispose());
   pick(0);
+  if (xo) followCrossover(scope, graph, xo);
   return [graph, h('div', { class: 'band-tabs', role: 'tablist', 'aria-label': 'EQ band' }, h('span', { class: 'field-label' }, 'Band'), tabs), detail];
 }
 
@@ -266,11 +290,11 @@ export function autoEqView(scope) {
     h('p', { class: 'hint' }, 'Run the AutoEQ measurement from the PA2 front panel or wizard. Editing a band switches the response to Manual.'));
 }
 
-export function outputView(scope, band, section) {
+export function outputView(scope, band, section, cfg) {
   const o = MODULES.outputs[band];
   const tabs = h('div', { class: 'seg', role: 'tablist' },
     ['peq', 'lim', 'delay'].map((s) => h('a', { href: `#/out/${band}/${s}`, role: 'tab', 'aria-selected': String(s === section) }, { peq: 'PEQ', lim: 'Limiter', delay: 'Alignment delay' }[s])));
-  let body;
+  let body; let range = null;
   if (section === 'lim') {
     body = [h('div', { class: 'controls' }, fader(scope, o.lim.threshold), fader(scope, o.lim.overeasy))];
   } else if (section === 'delay') {
@@ -279,12 +303,14 @@ export function outputView(scope, band, section) {
     const dist = body[1];
     scope.sub(o.delay.amount.path, (v) => { const ms = parseNumber(v, 'ms'); dist.textContent = Number.isFinite(ms) ? `≈ ${(ms * 0.343).toFixed(2)} m / ${(ms * 1.125).toFixed(2)} ft of path length at 20 °C` : ''; });
   } else {
-    body = [...peqEditor(scope, o.peq.bands, o.peq.enable.path),
+    const editor = peqEditor(scope, o.peq.bands, o.peq.enable.path, MODULES.xover.band(cfg.xoBand(band)));
+    range = rangeToggle(editor[0]);
+    body = [...editor,
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => scope.client.set(o.peq.flatten.path, 'Flat') }, 'Flatten'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => scope.client.set(o.peq.flatten.path, 'Restore') }, 'Restore'))];
   }
   const en = { peq: o.peq.enable, lim: o.lim.enable, delay: o.delay.enable }[section];
-  return panel(`${band} outputs`, [toggle(scope, en)], tabs, ...body);
+  return panel(`${band} outputs`, [toggle(scope, en)], h('div', { class: 'out-tabs' }, tabs, range), ...body);
 }
 
 // ---------- AFS ----------
