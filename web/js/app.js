@@ -4,6 +4,7 @@ import { detectTransport, DemoTransport } from './transports.js';
 import { MODULES, FLOW, DEVICE, CROSSOVER_AT, isPresetModified } from './catalog.js';
 import { h, Scope } from './ui/widgets.js';
 import * as V from './ui/views.js';
+import { afsTestView } from './ui/afs-test.js';
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -25,6 +26,13 @@ const cfg = {
 let viewScope = null; let shellScope = null;
 
 // ---------- connection screen ----------
+// Only the Android app reports its own addresses.
+function nothingFound(own) {
+  if (!own) return 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+  if (!own.length) return 'This phone isn’t on Wi-Fi. Join the PA2’s network, and stay connected if Android warns that it has no internet.';
+  return `No PA2 answered. This phone’s address is ${own.join(' and ')}. The PA2’s is under Utility → System Info: if it starts differently, they’re on different networks. If not, type it below.`;
+}
+
 function connectScreen(message) {
   const found = h('ul', { class: 'found', 'aria-live': 'polite' });
   const last = store.get('last', {});
@@ -65,14 +73,15 @@ function connectScreen(message) {
       const d = e.detail;
       if (d.model && !/PA2/i.test(d.model)) return;
       let li = seen.get(d.ip);
+      if (!li && d.via) client.trace('!', `found ${d.ip} by ${d.via === 'direct' ? 'asking its address directly' : 'broadcast'}`);
       if (!li) { li = h('li'); seen.set(d.ip, li); found.append(li); }
       li.replaceChildren(h('button', { class: 'device', type: 'button', onclick: () => { ip.value = d.ip; go(d.ip); } },
         h('strong', {}, d.name || 'DriveRack PA2'), h('span', {}, `${d.ip}${d.version ? `  ·  firmware ${d.version}` : ''}`)));
     };
-    const onDone = () => {
+    const onDone = (e) => {
       transport.removeEventListener('device', onDev); transport.removeEventListener('discoverDone', onDone);
       scanBtn.disabled = false;
-      status.textContent = seen.size ? '' : 'No PA2 answered. Check that it is on the same network, or type its IP address.';
+      status.textContent = seen.size ? '' : nothingFound(e.detail?.addresses);
     };
     transport.addEventListener('device', onDev);
     transport.addEventListener('discoverDone', onDone);
@@ -254,11 +263,12 @@ function route() {
       case 'geq': view = V.geqView(viewScope, cfg); break;
       case 'autoeq': view = V.autoEqView(viewScope); break;
       case 'afs': view = V.afsView(viewScope); break;
+      case 'afstest': view = afsTestView(viewScope); break;
       case 'sub': view = V.subView(viewScope); break;
       case 'comp': view = V.compView(viewScope); break;
       case 'indelay': view = V.inDelayView(viewScope); break;
       case 'xover': view = V.xoverView(viewScope, cfg); break;
-      case 'out': view = V.outputView(viewScope, cfg.outputs.includes(parts[1]) ? parts[1] : 'High', parts[2] || 'peq'); break;
+      case 'out': view = V.outputView(viewScope, cfg.outputs.includes(parts[1]) ? parts[1] : 'High', parts[2] || 'peq', cfg); break;
       case 'rta': view = V.rtaView(viewScope); break;
       case 'presets': view = V.presetsView(viewScope, { currentPath: DEVICE.currentPreset, modifiedPath: DEVICE.presetModified }); break;
       case 'device': view = V.deviceView(viewScope, { host: client.host }); break;

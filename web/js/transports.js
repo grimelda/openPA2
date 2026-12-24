@@ -14,8 +14,10 @@ class BaseTransport extends EventTarget {
       case 'lines': for (const l of m.lines) this.emit('line', l); break;
       case 'closed': this.emit('closed', m.reason); break;
       case 'device': this.emit('device', m); break;
-      case 'discoverDone': this.emit('discoverDone'); break;
+      case 'discoverDone': this.emit('discoverDone', m); break;
       case 'error': this.emit('error', m.msg); break;
+      case 'ftp': this.emit('ftp', m); break;
+      case 'saved': this.emit('saved', m); break;
       default: break;
     }
   }
@@ -71,6 +73,20 @@ export class AndroidTransport extends BaseTransport {
   send(line) { this.post({ t: 'send', line }); }
   close() { this.post({ t: 'close' }); }
   discover() { this.post({ t: 'discover' }); }
+  /** One FTP LIST or RETR on the unit (port 21), as the official app does for preset files. */
+  ftp(o) { return this.request('ftp', (id) => ({ t: 'ftp', id, ...o }), (m, id) => m.id === id, 20000); }
+  /** Save a text file to Downloads; share opens the share sheet for it. */
+  saveFile(name, text, share) { return this.request('saved', () => ({ t: 'saveFile', name, text, share }), (m) => m.name === name, 15000); }
+  request(type, make, match, ms) {
+    const id = `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      const on = (e) => { if (match(e.detail, id)) { done(); resolve(e.detail); } };
+      const t = setTimeout(() => { done(); resolve({ ok: false, error: 'no answer from the app' }); }, ms);
+      const done = () => { clearTimeout(t); this.removeEventListener(type, on); };
+      this.addEventListener(type, on);
+      this.post(make(id));
+    });
+  }
 }
 
 export class DemoTransport extends BaseTransport {

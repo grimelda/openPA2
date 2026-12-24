@@ -150,7 +150,7 @@ Node bridge (WebSocket at `/ws`) or the Android shell (`window.PA2Native.post(js
 | `{t:"connect", host, port}` | `{t:"open"}` |
 | `{t:"send", line}` | `{t:"line", line}` or `{t:"lines", lines:[…]}` |
 | `{t:"close"}` | `{t:"closed", reason}` |
-| `{t:"discover"}` | `{t:"device", ip, model?, name?, version?}` … `{t:"discoverDone"}` |
+| `{t:"discover"}` | `{t:"device", ip, model?, name?, version?}` … `{t:"discoverDone"}`. Android adds `via` (`broadcast` or `direct`) to `device` and the phone's own `addresses` to `discoverDone` |
 
 ## Security notes
 

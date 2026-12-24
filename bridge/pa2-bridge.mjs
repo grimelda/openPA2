@@ -352,6 +352,12 @@ server.on('error', async (e) => {
   process.exit(1);
 });
 
+function openBrowser(url) {
+  const [cmd, a] = process.platform === 'darwin' ? ['open', [url]]
+    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+  try { spawn(cmd, a, { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { /* no browser: the URL is printed */ }
+}
+
 function retryListen() { server.listen(PORT, HOST); }
 server.listen(PORT, HOST);
 server.on('listening', () => {
