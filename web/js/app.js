@@ -4,6 +4,7 @@ import { detectTransport, DemoTransport } from './transports.js';
 import { MODULES, FLOW, DEVICE, CROSSOVER_AT, isPresetModified } from './catalog.js';
 import { h, Scope } from './ui/widgets.js';
 import * as V from './ui/views.js';
+import { afsTestView } from './ui/afs-test.js';
 
 const $ = (s) => document.querySelector(s);
 const store = {
@@ -254,6 +255,7 @@ function route() {
       case 'geq': view = V.geqView(viewScope, cfg); break;
       case 'autoeq': view = V.autoEqView(viewScope); break;
       case 'afs': view = V.afsView(viewScope); break;
+      case 'afstest': view = afsTestView(viewScope); break;
       case 'sub': view = V.subView(viewScope); break;
       case 'comp': view = V.compView(viewScope); break;
       case 'indelay': view = V.inDelayView(viewScope); break;

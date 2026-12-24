@@ -626,7 +626,7 @@ export function afsView(scope) {
   });
 
   return h('section', { class: 'editor afs' },
-    h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, toggle(scope, m.enable))),
+    h('header', { class: 'ed-head' }, h('h2', {}, 'Feedback suppression'), h('div', { class: 'ed-tools' }, h('a', { class: 'btn ghost small', href: '#/afstest' }, 'Notch tests'), toggle(scope, m.enable))),
     h('div', { class: 'xo-sticky' }, graph, countEl, chipsEl),
     ringEl,
     panelEl,
