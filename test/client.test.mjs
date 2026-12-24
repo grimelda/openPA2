@@ -27,6 +27,9 @@ assert.equal(parseNumber('1.25kHz', 'hz'), 1250);
 assert.equal(parseNumber('0.0050 s', 'ms'), 5);
 assert.equal(parseNumber('Inf:1', 'ratio'), Infinity);
 assert.equal(parseLine('connect logged in as administrator').ok, true);
+// ls rows as the real unit sends them (tab, name, " : ", value; names can contain spaces)
+assert.deepEqual(parseLine('\tNumBands : 2'), { kind: 'item', key: 'NumBands', value: '2' });
+assert.deepEqual(parseLine('\tBack Line Delay : '), { kind: 'item', key: 'Back Line Delay', value: '' });
 
 // AFS slots: the highest-numbered MaxFixedFilters slots are fixed; "-" reads as unused.
 assert.equal(isFixedSlot(11, 1), true); assert.equal(isFixedSlot(10, 1), false); assert.equal(isFixedSlot(0, 12), true);

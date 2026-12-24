@@ -72,7 +72,8 @@ export function parseLine(raw) {
   }
   if (verb === 'ls' && t.length === 2) return { kind: 'ls', path: t[1] };
   if (verb === 'endls' || verb === 'endlc') return { kind: 'endls' };
-  if (t.length === 2) return { kind: 'item', key: t[0], value: t[1] };
+  const item = line.match(/^(.+?)\s+:\s*(.*)$/); // ls rows: "\tNumBands : 2" (trimmed above)
+  if (item) return { kind: 'item', key: item[1], value: item[2] };
   return { kind: 'other', text: line };
 }
 

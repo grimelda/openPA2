@@ -19,7 +19,8 @@ window.pa2 = client; // handy from the devtools console
 // Device topology, read after login (crossover bands, mono sub, stereo/dual GEQ).
 const cfg = {
   numBands: 3, monoSub: false, geq: 'stereo',
-  get outputs() { return this.numBands >= 3 ? ['High', 'Mid', 'Low'] : this.numBands === 2 ? ['High', 'Low'] : ['High']; },
+  // NumBands counts the stereo bands; a mono sub adds the Low band (2 + mono sub = High, Mid, Low).
+  get outputs() { return [['High'], ['High', 'Low'], ['High', 'Mid', 'Low']][Math.min(3, this.numBands + this.monoSub) - 1]; },
   xoBand(b) { return b === 'High' ? 'Band_1' : b === 'Mid' ? 'Band_2' : this.monoSub ? 'MonoSub' : 'Band_3'; },
 };
 
@@ -304,7 +305,7 @@ async function readTopology() {
   if (xo) {
     const nb = parseInt(xo.items.NumBands, 10);
     if (nb >= 1 && nb <= 3) cfg.numBands = nb;
-    cfg.monoSub = xo.items.MonoSub === '1' || /^on|true$/i.test(xo.items.MonoSub || '');
+    cfg.monoSub = /^(1|on|true)$/i.test(xo.items.MonoSub);
   }
   const preP = wait((l) => /^\\\\Preset$/.test(l.path));
   client.ls('\\\\Preset');
