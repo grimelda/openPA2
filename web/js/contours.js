@@ -3,7 +3,7 @@
 // weighting (the ear's sensitivity: lows and highs pulled down); inverted it becomes loudness
 // compensation (lows and highs lifted). The shape is then stretched to fill the GEQ's range exactly
 // (lowest band at −12 dB, highest at the boost limit), so nothing is ever clipped, and an offset can
-// squash it towards the top or the bottom, again without clipping.
+// squash it upwards (towards boosts only) or downwards (towards cuts only), again without clipping.
 import { GEQ_HZ } from './catalog.js';
 
 export const GEQ_FLOOR = -12; // the PA2's GEQ faders run −12 … +12 dB
@@ -84,10 +84,17 @@ export const CONTOURS = [
 ];
 
 // A contour is held as 31 positions u in 0 … 1 (0 = its lowest band, 1 = its highest). On the GEQ:
-//   gain = mix × (−12 + (top + 12) × u^e),   e = 3^−offset
-// top is the boost limit (+6, or +12 unlocked); offset −1 … 1 bends the curve down or up without
-// clipping, since u^e stays in 0 … 1. Hand-edited bands are stored the same way, so the sliders scale them too.
-const exp = (offset) => 3 ** -Math.max(-1, Math.min(1, offset));
+//   gain = mix × (lo + (hi − lo) × u)
+// With the offset centred, lo = −12 dB and hi = the boost limit (+6, or +12 unlocked). An upward offset
+// raises lo, reaching 0 dB at 100% (boosts only); a downward one lowers hi, reaching 0 dB at 100% (cuts
+// only). Every band moves in proportion, so the curve gets flatter but keeps its shape, and no band is
+// pinned or sticks out. Hand-edited bands are stored the same way, so the sliders scale them too; an edit
+// outside lo … hi gives a u outside 0 … 1, and the caller limits the resulting gain to the GEQ's range.
+/** The contour's lowest and highest gain in dB at 100% wet. */
+export function contourRange({ top = SAFE_BOOST, offset = 0 } = {}) {
+  const o = Math.max(-1, Math.min(1, offset));
+  return { lo: GEQ_FLOOR * (1 - Math.max(0, o)), hi: top * (1 + Math.min(0, o)) };
+}
 
 /** The contour's 31 positions (0 … 1), or null for 'none'. Normalised to 0 dB at 1 kHz first, then inverted if asked. */
 export function contourUnits(id, invert = false) {
@@ -101,14 +108,15 @@ export function contourUnits(id, invert = false) {
 
 /** Position → gain in dB. */
 export function unitToDb(u, { top = SAFE_BOOST, offset = 0, mix = 1 } = {}) {
-  return mix * (GEQ_FLOOR + (top - GEQ_FLOOR) * u ** exp(offset));
+  const { lo, hi } = contourRange({ top, offset });
+  return mix * (lo + (hi - lo) * u);
 }
 
-/** Gain in dB → position, the inverse of unitToDb (clamped to 0 … 1). At 0% wet the gain is read as 100% wet. */
+/** Gain in dB → position, the inverse of unitToDb. At 0% wet the gain is read as 100% wet. */
 export function dbToUnit(db, { top = SAFE_BOOST, offset = 0, mix = 1 } = {}) {
   const g = mix > 0.01 ? db / mix : db;
-  const t = Math.max(0, Math.min(1, (g - GEQ_FLOOR) / (top - GEQ_FLOOR)));
-  return t ** (1 / exp(offset));
+  const { lo, hi } = contourRange({ top, offset });
+  return (g - lo) / (hi - lo);
 }
 
 /** The contour's 31 gains in dB at 100% wet (unrounded), or null for 'none'. */

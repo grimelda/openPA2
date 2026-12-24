@@ -9,7 +9,7 @@ import { isUsed, isFixedSlot, octavesOfQ, pickCaught, fixedCountToKeep } from '.
 import { startTone, setTone, stopTone, toneRunning } from '../test-tone.js';
 import { WIZARD, AFS_WIZARD_STATES, isAfsWizardState } from '../afs-wizard.js';
 import { planReorder, pickScratch, runReorder } from '../preset-order.js';
-import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourUnits, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
+import { CONTOURS, GEQ_FLOOR, GEQ_CEIL, SAFE_BOOST, contourGains, contourRange, unitToDb, dbToUnit, QUICK_CURVES, quickGains } from '../contours.js';
 
 const panel = (title, toggles, ...body) => h('section', { class: 'editor' },
   h('header', { class: 'ed-head' }, h('h2', {}, title), h('div', { class: 'ed-tools' }, toggles)),
@@ -81,11 +81,8 @@ function geqLayers(scope, g, onChange) {
   const opts = (mix = st.mix / 100) => ({ top: boostTop(), offset: st.offset / 100, mix });
   const round = (v) => Math.round(v * 2) / 2;
   const quick = () => quickGains(st.quick);
-  // Contour layer in dB at the current sliders, hand edits included (they're positions on its scale).
-  const contourLayer = () => {
-    const u = contourUnits(st.id, st.invert); if (!u) return null;
-    return u.map((v, i) => unitToDb(st.overrides.has(i) ? st.overrides.get(i) : v, opts()));
-  };
+  // Contour layer in dB at the current sliders, without hand edits.
+  const contourLayer = () => contourGains(st.id, st.invert, opts())?.map((v) => v * st.mix / 100) ?? null;
   // How far the contour layer can go on top of the quick curve without leaving −12 … top.
   const fit = (q, c) => c.reduce((s, v, i) => {
     if (v > 0 && q[i] + v > boostTop()) return Math.min(s, Math.max(0, (boostTop() - q[i]) / v));
@@ -95,9 +92,14 @@ function geqLayers(scope, g, onChange) {
   const targets = () => {
     if (!on()) return null;
     const q = quick(); const c = contourLayer();
-    if (c) { const k = fit(q, c); return q.map((v, i) => round(v + k * c[i])); }
+    const limit = (v) => Math.max(GEQ_FLOOR, Math.min(boostTop(), v));
+    if (c) {
+      // Hand edits are positions on the contour's scale. Each is limited on its own, so an edit never shrinks the contour.
+      const k = fit(q, c);
+      return q.map((v, i) => limit(round(v + k * (st.overrides.has(i) ? unitToDb(st.overrides.get(i), opts()) : c[i]))));
+    }
     // Quick curve only: hand edits are plain dB values.
-    return q.map((v, i) => Math.max(GEQ_FLOOR, Math.min(boostTop(), st.overrides.has(i) ? st.overrides.get(i) : v)));
+    return q.map((v, i) => limit(st.overrides.has(i) ? st.overrides.get(i) : v));
   };
   let applying = false; let raf = 0; let rampT = 0;
   // Send the targets. Increases of more than 1 dB are ramped in 1 dB steps every 80 ms.
@@ -122,7 +124,10 @@ function geqLayers(scope, g, onChange) {
   g.bands.forEach((b, i) => scope.sub(b.path, (v, local) => {
     if (applying || !local || !on()) return;
     const db = parseNumber(v, 'db'); if (!Number.isFinite(db)) return;
-    st.overrides.set(i, cOn() ? dbToUnit(db - quick()[i], opts()) : db);
+    if (cOn()) {
+      const q = quick(); const k = fit(q, contourLayer());
+      st.overrides.set(i, dbToUnit((db - q[i]) / (k > 0.01 ? k : 1), opts()));
+    } else st.overrides.set(i, db);
     refresh();
   }));
   scope.on(boost, 'change', () => { if (on()) schedule(); });
@@ -162,8 +167,10 @@ function geqLayers(scope, g, onChange) {
     const c = CONTOURS.find((x) => x.id === st.id);
     invBtn.disabled = !cOn(); mix.classList.toggle('disabled', !cOn()); off.classList.toggle('disabled', !cOn());
     invBtn.setAttribute('aria-pressed', String(st.invert)); invBtn.classList.toggle('on', st.invert);
+    const { lo, hi } = contourRange(opts());
+    const signed = (v) => `${v > 0.05 ? '+' : ''}${+v.toFixed(1) || 0}`;
     note.textContent = cOn()
-      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Runs from ${GEQ_FLOOR} to +${boostTop()} dB at 100% wet${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
+      ? `${c.note}${st.invert ? ', inverted (loudness compensation)' : ''}. Runs from ${signed(lo)} to ${signed(hi)} dB at 100% wet${/^iso/.test(st.id) ? '; above 12.5 kHz estimated' : ''}.`
       : '';
     const t = targets();
     const list = [...st.overrides.keys()].sort((x, y) => x - y);
@@ -202,7 +209,7 @@ export function geqView(scope, cfg) {
   scope.on(scope.client, 'value', (e) => { if (e.detail.local && /GEQ\\/.test(e.detail.path)) bumpBoost(); });
   const make = (g, name) => {
     const guard = { softMax: () => (boost.unlocked ? null : SAFE_BOOST), allowPast: askBoost, slew: 1, slewAbove: SAFE_BOOST };
-    const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, guard, label: GEQ_BANDS[i].replace(' Hz', '').replace(' kHz', 'k') }));
+    const faders = g.bands.map((b, i) => fader(scope, b, { vertical: true, compact: true, guard, label: GEQ_BANDS[i].replace(' Hz', '').replace(/(\.0)? kHz/, 'k') }));
     let drawSurface = null; let contour = null;
     contour = geqLayers(scope, g, () => {
       drawSurface?.refresh();
@@ -215,8 +222,8 @@ export function geqView(scope, cfg) {
     return h('div', { class: 'geq-block' },
       h('div', { class: 'row wrap' }, name ? h('h3', {}, name) : null, toggle(scope, g.enable), boostButton(scope)),
       contour.el,
-      // Drawing surface and faders share one scroll area, so each column lines up with its fader.
-      h('div', { class: 'geq-scroll' },
+      // Wide screens: each column of the drawing surface lines up with its fader. Phones: the faders wrap to two rows.
+      h('div', { class: 'geq-stack' },
         drawSurface,
         h('div', { class: 'geq', role: 'group', 'aria-label': `${name || 'Stereo'} graphic EQ, 31 bands` }, faders)),
       h('div', { class: 'row' }, h('button', {
@@ -228,7 +235,7 @@ export function geqView(scope, cfg) {
     ? [make(MODULES.geq.left, 'Left'), make(MODULES.geq.right, 'Right')]
     : [make(MODULES.geq.stereo)];
   return panel('Graphic EQ', null, ...body,
-    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sets every band: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset squashes it towards the top or bottom without clipping. Bands you change by hand are ringed and listed under "Changed by hand"; tap one to put it back on the contour. Dry/wet and offset scale them along with the contour; picking another contour clears them. Off leaves the bands as they are. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
+    h('p', { class: 'hint' }, `Draw across the curve to shape several bands in one stroke. Use the faders for single bands: drag, or focus one and use the arrow keys (Shift for bigger steps). Double-click returns a band to 0 dB. A contour sets every band: the dashed line is the full contour, the solid line is it at the current dry/wet mix, and Offset flattens the whole curve in proportion: up raises the cuts until only boosts are left, down lowers the boosts until only cuts are left. Nothing clips. Bands you change by hand are ringed and listed under "Changed by hand"; tap one to put it back on the contour. Dry/wet and offset scale them along with the contour; picking another contour clears them. Off leaves the bands as they are. Boosts stop at +${SAFE_BOOST} dB until you unlock the boost limit.`));
 }
 
 // ---------- Parametric EQ (AutoEQ and output PEQs share this) ----------
