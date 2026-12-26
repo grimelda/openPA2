@@ -12,6 +12,34 @@ If you appreciate this work and it saves you a gig- please consider supporting f
 - **Android:** install the APK from Releases (Android 7.0 or newer).
 - **No PA2 to hand?** Open the web app with `?demo` for a simulated unit.
 
+## Keeping the hardware we own working
+
+A loudspeaker processor can do its job for decades, but only if we look after it. That means servicing the
+unit itself, and it also means keeping the software that controls it working. The PA2 has a small front
+panel and is made to be set up from an app, so when the app stops working on current phones and laptops, a
+perfectly good unit becomes hard to use. Repairing and maintaining what we already own saves money, avoids
+waste and keeps shows running.
+
+The official PA2 Control app hasn't had the upkeep that this takes (checked December 2026):
+
+- **Long gaps between updates.** The [iPhone and iPad app](https://apps.apple.com/us/app/id817149833) had no
+  update between February 2018 and September 2024. The latest version we found there, 1.1.5, is from that month.
+- **Macs left behind.** macOS Catalina dropped 32-bit apps in 2019, and Harman's
+  [support page](https://harman.helpjuice.com/en_US/mac-os-catalina-and-pa2-support) said it had "no plans to
+  update it to 64 bit". An updated Mac app was
+  [announced](https://proforums.harman.com/dbx/categories/dbx-software) in April 2023.
+- **Known faults with manual workarounds.** On a fresh Windows install of 1.1.4, preset backups hang until you
+  [create a missing folder by hand](https://harman.helpjuice.com/en_US/pa2-control-app-114-windows-os-%E2%80%93-preset-issue).
+- **Reviews that describe the same problems.** The App Store rating is 3.1 out of 5 from 109 ratings, with reviews
+  reporting a failure during a live show (2017) and lost connections (2023). The
+  [Android app](https://play.google.com/store/apps/details?id=com.harman.hsp.pa2) scores better, at 4.2, but reviews
+  there describe a long workaround and years without updates (2021), and an app that doesn't show up after
+  installing on a Galaxy S22 (May 2026).
+
+We think that is insufficient for equipment people rely on at live shows. openPA2 is open source and its
+[protocol notes](PROTOCOL.md) are public, so anyone can fix it, adapt it to new devices and keep their PA2 in
+service, whatever happens to the official app.
+
 ## What it controls
 
 The whole signal chain, shown as a strip you tap into: inputs → graphic EQ → AutoEQ → AFS →
